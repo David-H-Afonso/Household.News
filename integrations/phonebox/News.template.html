@@ -1,0 +1,71 @@
+<style>
+  :root { color-scheme:dark; --bg:#13191c; --edge:#354249; --text:#f4f6f7; --muted:#b8c2c7; --accent:#ffbe54; --warn:#ffd096; }
+  * { box-sizing:border-box; }
+  html,body { height:100%; margin:0; }
+  body { color:var(--text); font:500 14px/1.2 Roboto,system-ui,sans-serif; overflow:hidden; }
+  main { height:100%; min-height:0; display:grid; grid-template-rows:auto minmax(0,1fr); gap:4px; padding:8px 8px 6px; background:var(--bg); border:1px solid var(--edge); border-radius:14px; }
+  header { min-width:0; display:flex; align-items:baseline; gap:5px; }
+  h1 { margin:0; font-size:clamp(11px,3.8vh,16px); letter-spacing:.11em; text-transform:uppercase; color:var(--accent); }
+  #status { margin-left:auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); font-size:clamp(8px,2.4vh,10px); }
+  #status.bad { color:var(--warn); }
+  #list { min-height:0; margin:0; padding:0; list-style:none; overflow:auto; scrollbar-width:none; overscroll-behavior:contain; touch-action:pan-y; }
+  #list::-webkit-scrollbar { display:none; }
+  li { border-top:1px solid var(--edge); }
+  button { width:100%; min-width:0; display:block; padding:4px 1px; border:0; text-align:left; color:inherit; background:none; font:inherit; cursor:pointer; }
+  button:focus-visible { outline:2px solid #fff; outline-offset:-2px; border-radius:4px; }
+  button:disabled { cursor:default; opacity:.8; }
+  .title { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:clamp(11px,3.5vh,15px); line-height:1.2; }
+  .read .title { color:var(--muted); font-weight:400; }
+  .meta { display:flex; min-width:0; align-items:center; gap:4px; margin-top:1px; font-size:clamp(9px,2.6vh,11px); line-height:1.1; }
+  .icon { width:clamp(11px,3.6vh,14px); height:clamp(11px,3.6vh,14px); flex:none; object-fit:cover; border-radius:3px; }
+  .source { color:var(--source,#d5dee3); font-weight:700; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  .time,.state { color:var(--muted); flex:none; white-space:nowrap; }
+  .empty { color:var(--muted); font-size:12px; margin:10px 0; }
+</style>
+<main lang="es" aria-label="Noticias personales de Household">
+  <header><h1>Noticias</h1><span id="status" role="status">Esperando datos</span></header>
+  <ul id="list" aria-label="Titulares por fecha"></ul>
+</main>
+<script>
+  const ICONS = __ICONS__;
+  const KEYS = {'eurogamer-es':'eurogamer','nintenderos':'nintenderos','gaming-on-linux':'gamingonlinux','xataka-componentes':'xataka','xataka-ia':'xataka','factorio-blog':'factorio','wowhead':'wowhead','gematsu':'gematsu','muylinux':'muylinux','fitgirl-repacks':'fitgirl','steam':'steam'};
+  const PALETTE = {eurogamer:'#8acaff',nintenderos:'#ff9d9a',gamingonlinux:'#a5e8bc',xataka:'#c6b6ff',factorio:'#ffd097',wowhead:'#ffe08a',gematsu:'#bce993',muylinux:'#9ce3d6',steam:'#9fc4e5',fitgirl:'#f5ca9b'};
+  const list=document.getElementById('list'),status=document.getElementById('status');
+  const node=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
+  let reading=null;
+  function age(stamp){
+    if(!Number.isFinite(stamp)||stamp<=0)return 'sin fecha';
+    const mins=Math.floor((Date.now()-stamp)/60000);
+    if(mins<0)return 'próximamente';
+    if(mins<1)return 'ahora';if(mins<60)return `${mins} min`;
+    const hours=Math.floor(mins/60);if(hours<24)return `${hours} h`;
+    return `${Math.floor(hours/24)} d`;
+  }
+  function render(){
+    const data=reading?.data,items=Array.isArray(data?.items)?data.items:[];
+    const received=typeof reading?.at==='number'?reading.at:0;
+    const old=!received||Date.now()-received>180000;
+    status.textContent=old?'Sin conexión':data?.errors?'Fuentes con error':'';
+    status.classList.toggle('bad',old||!!data?.errors);
+    const top=list.scrollTop;
+    if(!items.length){list.replaceChildren(node('li','empty',old?'Esperando noticias':'Sin noticias disponibles'));return;}
+    list.replaceChildren(...items.map(item=>{
+      const li=node('li',item.read?'read':''),button=node('button');button.type='button';button.disabled=!item.openable;
+      const title=node('span','title',String(item.title||'Sin título'));
+      const key=KEYS[item.source],meta=node('span','meta'),src=node('span','source',String(item.sourceName||'Fuente'));
+      src.style.setProperty('--source',PALETTE[key]||'#d5dee3');
+      const image=ICONS[key];if(image){const icon=document.createElement('img');icon.className='icon';icon.src=image;icon.alt='';icon.addEventListener('error',()=>icon.remove());meta.append(icon);}
+      meta.append(src,node('span','time',`· ${age(item.published)}`),node('span','state',item.read?'· Leída':'· Sin leer'));button.append(title,meta);
+      button.setAttribute('aria-label',`${item.title}, ${item.sourceName}, ${age(item.published)}, ${item.read?'leída':'sin leer'}${item.openable?', abrir en el PC':''}`);
+      if(item.openable&&Number.isInteger(item.slot))button.addEventListener('click',()=>{
+        button.disabled=true;status.textContent='Abriendo en el PC…';
+        try { Promise.resolve(phonebox.run('household-news-open',item.slot)).catch(()=>{status.textContent='No se pudo abrir';button.disabled=false;}); }
+        catch { status.textContent='No se pudo abrir';button.disabled=false; }
+      });
+      li.append(button);return li;
+    }));
+    list.scrollTop=top;
+  }
+  phonebox.on('push',values=>{reading=values?.['household-news']??null;render();});
+  render();setInterval(render,60000);
+</script>

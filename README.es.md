@@ -6,8 +6,8 @@ Lector autoalojado de RSS y anuncios de Steam con formato de periódico. Se abre
 
 | Contenedor | Función | Imagen de GHCR |
 | --- | --- | --- |
-| `household-news-api` | API ASP.NET Core 10, recolector y datos persistentes en SQLite | `ghcr.io/david-h-afonso/household-news-api:0.3.0` |
-| `household-news-web` | Recursos del lector editorial y proxy nginx | `ghcr.io/david-h-afonso/household-news-web:0.3.0` |
+| `household-news-api` | API ASP.NET Core 10, recolector y datos persistentes en SQLite | `ghcr.io/david-h-afonso/household-news-api:0.4.0` |
+| `household-news-web` | Recursos del lector editorial y proxy nginx | `ghcr.io/david-h-afonso/household-news-web:0.4.0` |
 
 El recolector y el volumen de Noticias son propios. **Household Front 2.5.0 o posterior** abre `/noticias` y usa el token de la sesión en peticiones al mismo dominio; la API de Noticias lo verifica con `/auth/me` de Household. La recolección sigue funcionando sin Household. Se usa una red propia para Noticias y `household-net` para comunicar ambas aplicaciones. No se comparte la base de Household ni su clave de firma, y no hay un segundo login.
 
@@ -24,11 +24,15 @@ El [workflow de `main`](.github/workflows/images.yml) construye y comprueba las 
 - [`Api/sources.json`](Api/sources.json) es un catálogo de ejemplo. Para cambiarlo, monta otro archivo de solo lectura y define `News__CatalogPath`. Conserva los IDs de las fuentes. `dotnet Household.News.dll catalog-check` imprime el SHA-256 que está cargado si se ejecuta **dentro del contenedor de la API**.
 - Para cargar un RSS descargado, usa `dotnet Household.News.dll import-rss <id-de-fuente> <archivo.xml>` dentro del contenedor de la API, con la fuente activa y el archivo disponible. Inserta las entradas nuevas sin reemplazar artículos existentes ni registrar una consulta en línea como correcta.
 - **Actualizar titulares** consulta los RSS disponibles de la pestaña y recarga la lista. Respeta las pausas por error o limitación y no acelera las consultas de Steam. Las tarjetas tienen el mismo tamaño y el orden sigue siendo por fecha. Nintenderos usa la portada declarada en la página cuando el RSS no trae una imagen propia; Steam usa la portada del juego si el anuncio no tiene imagen.
-- Abrir un titular en el lector lo marca como leído y guarda la primera y última apertura por cuenta. Marcarlo como no leído no borra esas fechas. **Me interesa** y **No me interesa** guardan el artículo y la fecha de cambio; no lo ocultan ni reordenan la lista. La nota privada es opcional y editable. La base `/data/news.db` contiene artículos y preferencias; usa la API de copia en línea de SQLite para incluir cambios confirmados en WAL. Comprueba la copia con `PRAGMA integrity_check` y guárdala cifrada.
+- Abrir un titular en el lector lo marca como leído y guarda la primera y última apertura por cuenta. Marcarlo como no leído no borra esas fechas. **Me interesa** guarda el artículo. **No me interesa** también lo guarda con su valoración, pero lo oculta de la lista activa y de PhoneBox solo para esa cuenta; se puede deshacer inmediatamente. No se elimina de la base ni afecta a otros usuarios. La nota privada es opcional y editable. Usa la API de copia en línea de SQLite para incluir cambios confirmados en WAL; comprueba con `PRAGMA integrity_check` y guarda la copia cifrada.
+- **PhoneBox (opcional):** `News__PhoneBoxConfigPath` apunta a un JSON privado montado de solo lectura con `ownerId`, `webhookUrl`, `webhookToken` y `certificateSha256`. Sin ese archivo no se publica nada. El receptor debe ser un webhook HTTPS privado de PhoneBox en `/api/push/household-news`; el certificado está fijado por SHA-256. El panel recibe solo titulares de la edición principal, sus marcas y un identificador de acción; nunca recibe notas, contraseñas ni tokens. La acción local `phonebox-open <id>` solo se ejecuta en el contenedor tras un toque explícito, registra la apertura para la cuenta configurada y devuelve un enlace público. No expone un endpoint de escritura sin sesión.
 - `NEWS_PUBLIC_URL` es la URL HTTPS de Household acabada en `/noticias`, usada en el RSS. `NEWS_HOUSEHOLD_SESSION_URL` define el `/auth/me` de confianza; el valor por defecto apunta a la API de Household por la red de Docker. `NEWS_COLLECT=false` desactiva consultas en pruebas. `NEWS_API_IMAGE` y `NEWS_WEB_IMAGE` permiten fijar digests.
+
+La imagen de la fuente FitGirl en `Web/assets/fitgirl-repacks.jpg` fue aportada por el usuario; no se han verificado independientemente su origen ni sus condiciones de reutilización.
 
 ```bash
 dotnet build Api/Household.News.csproj -c Release
+dotnet run --project tests/BridgeTests.csproj -c Release
 node --check Web/reader.js
 ```
 
@@ -40,4 +44,4 @@ Valida ambos Compose con `docker compose config` y copia la SQLite de Noticias a
 
 ## Pendiente: revisión y filtros
 
-Diseñar una vista para revisar guardados, «Me interesa», «No me interesa» y notas, con filtros por fuente y fecha. Ya se guardan el artículo, la fecha de guardado, el interés y la nota por cuenta. La portada mantiene el orden cronológico y el filtro de no leídas; las valoraciones aún no alteran lo que ves.
+Diseñar una vista para revisar guardados, «Me interesa», «No me interesa» y notas, con filtros por fuente y fecha. Ya se guardan el artículo, la fecha de guardado, el interés y la nota por cuenta. La portada mantiene el orden cronológico y el filtro de no leídas; los artículos no interesantes se conservan en SQLite pero no aparecen en la lista activa.

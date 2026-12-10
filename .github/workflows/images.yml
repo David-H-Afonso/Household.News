@@ -45,6 +45,8 @@ jobs:
 
       - name: Build API and reader
         run: |
+          python3 -m unittest discover -s tests -p test_phonebox_open.py -v
+          docker run --rm --platform linux/amd64 -v "$PWD:/src" -w /src mcr.microsoft.com/dotnet/sdk:10.0 dotnet run --project tests/BridgeTests.csproj -c Release
           docker build --pull --platform linux/amd64 --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$NEWS_API_IMAGE" Api
           docker build --pull --platform linux/amd64 --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$NEWS_WEB_IMAGE" Web
 
@@ -67,6 +69,7 @@ jobs:
           "${compose[@]}" up -d --pull never --wait --wait-timeout 60
           url=http://127.0.0.1:6094
           curl -fsS "$url/" | grep -F '<template id="edition-template">'
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$url/assets/fitgirl-repacks.jpg")" = 200
           test "$(curl -sS -o /dev/null -w '%{http_code}' "$url/api/sources")" = 401
           test "$(curl -sS -X PUT -o /dev/null -w '%{http_code}' "$url/api/refresh")" = 401
           test "$(curl -sS -X PUT -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer news-smoke-reader' "$url/api/refresh")" = 403

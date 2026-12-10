@@ -8,7 +8,7 @@ const providers = {
   'wowhead': ['wow', 'World of Warcraft', 'WH', 'https://wow.zamimg.com/images/logos/favicon-live.png'],
   'gematsu': ['gematsu', 'Videojuegos', 'G', 'https://www.gematsu.com/wp-content/themes/alpha/dist/images/favicons/favicon.ico'],
   'muylinux': ['linux', 'Linux', 'ML', 'https://www.muylinux.com/favicon.ico'],
-  'fitgirl-repacks': ['tech', 'Videojuegos', 'FG'],
+  'fitgirl-repacks': ['tech', 'Videojuegos', 'FG', new URL('./assets/fitgirl-repacks.jpg', import.meta.url).href],
   'elpais-espana': ['eurogamer', 'España', 'EP', 'https://elpais.com/favicon.ico'],
   'europapress-nacional': ['nintendo', 'Nacional', 'EP', 'https://s01.europapress.net/imagenes/estaticos/eplogo.gif'],
   'eldiario-politica': ['gematsu', 'Política', 'ED', 'https://www.eldiario.es/favicon.ico'],
@@ -154,6 +154,8 @@ export async function mountReader(host, { request, install, standalone = false }
   const noteText = select('note');
   const noteSave = select('save-note');
   const noteError = select('note-error');
+  const hiddenNotice = select('hidden-notice');
+  const undoHidden = select('undo-hidden');
   const installButton = select('install-news');
   const installHelp = select('install-help');
   let runningList;
@@ -163,6 +165,8 @@ export async function mountReader(host, { request, install, standalone = false }
   let edition = new URLSearchParams(location.search).get('edicion') === 'espana' ? 'espana' : 'portada';
   let sources = [];
   let editing;
+  let lastHidden = null;
+  let undoingHidden = false;
   let loadingList = false;
 
   const now = new Date();
@@ -182,7 +186,7 @@ export async function mountReader(host, { request, install, standalone = false }
   function showCount() {
     const count = articles.childElementCount;
     empty.hidden = count > 0;
-    empty.textContent = unread ? 'Estás al día con estos titulares.' : 'Las fuentes aún no han publicado titulares.';
+    empty.textContent = unread ? 'Estás al día con estos titulares.' : 'No hay noticias para mostrar en esta edición.';
     more.hidden = !cursor;
   }
 
@@ -204,6 +208,7 @@ export async function mountReader(host, { request, install, standalone = false }
   }
 
   function story(item, eager) {
+    const storyEdition = edition;
     const fallback = ['other', 'Noticias', item.source.slice(0, 2).toUpperCase()];
     const [theme, section, initials, icon] = providers[item.kind === 'steam' ? 'steam' : item.sourceId] ?? fallback;
     const row = node('li', 'entry');
@@ -266,11 +271,16 @@ export async function mountReader(host, { request, install, standalone = false }
         });
         Object.assign(item, state);
         renderState();
-        if (unread && item.readAt != null && row.isConnected) {
+        const hidden = item.interest === 'not-interested';
+        if ((hidden || unread && item.readAt != null) && row.isConnected) {
           const target = row.nextElementSibling?.querySelector('a,button') ?? unreadButton;
           if (row.contains(root.activeElement)) target.focus();
           row.remove();
           showCount();
+        }
+        if (hidden) {
+          lastHidden = { id: item.id, edition: storyEdition };
+          hiddenNotice.hidden = false;
         }
         status.textContent = message;
         return true;
@@ -315,7 +325,7 @@ export async function mountReader(host, { request, install, standalone = false }
     });
     notInterested.addEventListener('click', () => {
       const interest = item.interest === 'not-interested' ? null : 'not-interested';
-      void update('interest', { interest }, interest ? 'Guardada: no me interesa.' : 'Se quitó la marca de interés.');
+      void update('interest', { interest }, interest ? 'Noticia ocultada y guardada para revisión.' : 'Se quitó la marca de interés.');
     });
     bookmark.addEventListener('click', () => {
       const saved = item.savedAt == null;
@@ -449,6 +459,37 @@ export async function mountReader(host, { request, install, standalone = false }
     showEdition();
     reloadEdition();
   }
+
+  undoHidden.addEventListener('click', async () => {
+    if (!lastHidden || undoingHidden) return;
+    const previous = lastHidden;
+    undoingHidden = true;
+    undoHidden.setAttribute('aria-disabled', 'true');
+    try {
+      await request(`/api/articles/${encodeURIComponent(previous.id)}/interest`, {
+        method: 'PUT', body: { interest: null }, signal: lifetime.signal,
+      });
+      if (lastHidden === previous) {
+        const returnFocus = root.activeElement === undoHidden;
+        lastHidden = null;
+        hiddenNotice.hidden = true;
+        if (returnFocus) unreadButton.focus();
+      }
+      if (edition === previous.edition) await load();
+      status.textContent = 'Noticia recuperada.';
+    } catch {
+      if (!lifetime.signal.aborted) status.textContent = 'No se pudo recuperar la noticia. Inténtalo de nuevo.';
+    } finally {
+      undoingHidden = false;
+      undoHidden.removeAttribute('aria-disabled');
+    }
+  });
+  select('dismiss-hidden').addEventListener('click', event => {
+    const returnFocus = root.activeElement === event.currentTarget;
+    lastHidden = null;
+    hiddenNotice.hidden = true;
+    if (returnFocus) unreadButton.focus();
+  });
 
   select('note-form').addEventListener('submit', async event => {
     event.preventDefault();

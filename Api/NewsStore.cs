@@ -271,6 +271,7 @@ public sealed class NewsStore(string path)
             FROM articles a JOIN sources s ON s.id=a.source_id
             LEFT JOIN article_state state ON state.article_id=a.id AND state.user_id=$user WHERE s.active=1 AND s.edition=$edition
             AND ($unread=0 OR state.read_at IS NULL)
+            AND (state.interest IS NULL OR state.interest <> 'not-interested')
             AND ($before IS NULL OR (COALESCE(a.published_at,-1), a.id) <
                 (SELECT COALESCE(prior.published_at,-1), prior.id FROM articles prior
                     JOIN sources previous ON previous.id=prior.source_id WHERE prior.id=$before AND previous.edition=$edition))

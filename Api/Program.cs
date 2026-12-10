@@ -31,6 +31,20 @@ if (args is ["import-rss", var sourceId, var file])
     return 0;
 }
 
+if (args is ["phonebox-open", var slotText])
+{
+    if (!int.TryParse(slotText, out var slot)) return 2;
+    var config = WebApplication.CreateBuilder([]).Configuration;
+    var settings = PhoneBoxSettings.Load(config);
+    if (settings is null) return 2;
+    SQLitePCL.Batteries_V2.Init();
+    var news = new NewsStore(config["News:DatabasePath"] ?? "data/news.db");
+    var link = PhoneBoxBridge.Open(news, settings.OwnerId, slot);
+    if (link is null) return 2;
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { url = link }));
+    return 0;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 8192);
 _ = HouseholdSession.SessionEndpoint(builder.Configuration["News:HouseholdSessionUrl"]);
@@ -59,6 +73,7 @@ builder.Services.AddHttpClient<HouseholdSession>(client =>
 });
 builder.Services.AddSingleton<Collector>();
 builder.Services.AddHostedService(services => services.GetRequiredService<Collector>());
+builder.Services.AddHostedService<PhoneBoxPublisher>();
 
 var app = builder.Build();
 SQLitePCL.Batteries_V2.Init();

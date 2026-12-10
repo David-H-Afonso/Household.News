@@ -18,10 +18,13 @@ Household validates its own bearer token (`GET /auth/me`). News uses only the ve
 | Legacy marks | Verified in isolation | One-time migration for an explicitly identified account. Existing global rows are kept for old versions. |
 | Media and external links | Verified in code and browser | HTTPS artwork URLs from known hosts, original links are HTTP(S) without userinfo, browser-only image loads and no referrer. No publisher HTML is rendered. Third-party image hosts can still observe image requests. |
 | Authentication backend outage | Closed by design | Validation timeout, redirect-disabled client and non-success rejection; collector health and caching are independent. Production smoke still pending. |
+| Optional PhoneBox integration | Scoped | Off unless a private settings file is mounted. Snapshot publication accepts only private LAN HTTPS and pins the destination certificate. It sends headline data and read flags, not notes or credentials. A user tap uses an existing authenticated SSH connection and a validated numeric ID; no unauthenticated write endpoint is added. |
 
 ## Environment Variable Classification
 
 `News__HouseholdSessionUrl` is trusted backend configuration. `News__LegacyReaderUserId` is private deployment configuration. `News__CatalogPath` and `News__DatabasePath` are private filesystem settings. `News__PublicUrl` is a public URL. Never put a Household JWT, refresh token or signing secret into News configuration. The live catalog, database, Compose exports and credentials stay outside Git.
+
+`News__PhoneBoxConfigPath` names an optional server-side file. Its webhook token is a secret, its `ownerId` selects the account, and the certificate hash pins the local receiver. Protect the file, never commit it, and remove the path or file to disable the publisher. The tap-to-open command uses SSH with the existing server account and the Docker group; anyone with that account's Docker access already has broad server privileges. The numeric slot is validated and ambiguous collisions fail closed.
 
 ## Auth And Authorization Matrix
 

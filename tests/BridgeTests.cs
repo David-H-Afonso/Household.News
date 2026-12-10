@@ -1,0 +1,87 @@
+using System.Text.Json;
+using Household.News;
+using Microsoft.Extensions.Configuration;
+
+var root = Path.Combine(Path.GetTempPath(), "household-news-bridge-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(root);
+try
+{
+    var file = Path.Combine(root, "news.db");
+    var store = new NewsStore(file);
+    var user = Guid.NewGuid();
+    var other = Guid.NewGuid();
+    var sources = new[]
+    {
+        new NewsSource("game", "rss", "Games", "https://www.eurogamer.es/feed", null),
+        new NewsSource("politics", "rss", "Spain", "https://www.europapress.es/rss/rss.aspx?ch=66", null, EditionName.Spain),
+    };
+    SQLitePCL.Batteries_V2.Init();
+    store.Initialize(sources);
+    var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    var articles = Enumerable.Range(1, 80).Select(i => new Article(i.ToString("x64"), "game", "Games", "rss",
+        "Story " + i, "https://www.eurogamer.es/story/" + i, now - i)).ToArray();
+    var check = new PollState(now+900, now, now, null, null);
+    store.Finish("game", articles, check, null);
+    store.Finish("politics", [new Article(new string('f',64), "politics", "Spain", "rss", "Politics",
+        "https://www.europapress.es/story", now+1)], check, null);
+    var chosen = articles[0];
+    Assert(store.SetRead(user, chosen.Id, true)?.ReadAt is not null, "initial read");
+    Assert(store.SetNote(user, chosen.Id, "Private note")?.Note == "Private note", "private note saved");
+    var payload = JsonSerializer.SerializeToElement(PhoneBoxBridge.Snapshot(store, user), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+    var rows = payload.GetProperty("items");
+    Assert(rows.GetArrayLength() == 72 && rows[0].GetProperty("read").GetBoolean(), "snapshot and read state");
+    Assert(rows.EnumerateArray().All(row => row.GetProperty("source").GetString() == "game"), "edition scope");
+    Assert(!rows[0].TryGetProperty("note", out _) && !rows[0].TryGetProperty("url", out _), "private fields stay off panel");
+    var slot = rows[0].GetProperty("slot").GetInt32();
+    Assert(PhoneBoxBridge.Open(store, user, slot) == chosen.Url, "open resolves exact article");
+    Assert(store.List(other, EditionName.Main, false, null).Items[0].ReadAt is null, "other account isolated");
+    Assert(store.SetRead(user, chosen.Id, false)?.ReadAt is null, "unread update");
+    Assert(!JsonSerializer.SerializeToElement(PhoneBoxBridge.Snapshot(store, user), new JsonSerializerOptions(JsonSerializerDefaults.Web))
+        .GetProperty("items")[0].GetProperty("read").GetBoolean(), "mobile unread reflected on next snapshot");
+    var hidden = store.SetInterest(user, chosen.Id, "not-interested");
+    Assert(hidden?.Interest == "not-interested" && hidden.SavedAt is not null && hidden.InterestUpdatedAt is not null
+        && hidden.Note == "Private note", "negative interest, timestamp and note retained");
+    Assert(store.List(user, EditionName.Main, false, null).Items.All(article => article.Id != chosen.Id), "hidden for this user");
+    Assert(store.List(other, EditionName.Main, false, null).Items.Any(article => article.Id == chosen.Id), "other user can still see it");
+    var visible = PhoneBoxBridge.Latest(store, user);
+    Assert(PhoneBoxBridge.Open(store, user, slot) is null && visible.All(article => article.Id != chosen.Id), "hidden from PhoneBox");
+    Assert(visible.Count == 72 && visible[^1].Id == articles[72].Id, "hidden article backfilled in chronological order");
+    Assert(store.SetInterest(user, chosen.Id, null)?.Interest is null && store.List(user, EditionName.Main, false, null).Items.Any(article => article.Id == chosen.Id), "undo hidden");
+    Assert(PhoneBoxBridge.Open(store, user, -1) is null && PhoneBoxBridge.Open(store, user, 0x10000000) is null, "invalid slots rejected");
+
+    var local = new[] { "http://127.0.0.1/admin", "http://127.0.0.1./admin", "https://house.local/",
+        "https://house.local./", "https://foo.localhost/", "https://foo.localhost./" }
+        .Select((url, i) => new Article((0x1000+i).ToString("x64"), "game", "Games", "rss", "Unsafe", url, now+1)).ToArray();
+    store.Finish("game", local, check, null);
+    foreach (var article in local)
+        Assert(PhoneBoxBridge.Open(store, user, PhoneBoxBridge.Slot(article.Id)) is null, "local URL rejected: " + article.Url);
+    var localRows = store.List(user, EditionName.Main, false, null).Items.Where(article => local.Any(x => x.Id == article.Id)).ToArray();
+    Assert(localRows.Length == local.Length && localRows.All(article => article.ReadAt is null), "unsafe links do not record an open");
+    var sameSlot = new[] { 0x1853, 0x58bf }.Select((id, i) => new Article(id.ToString("x64"), "game", "Games", "rss",
+        "Collision " + id, "https://www.eurogamer.es/collision/" + id, now+10-i)).ToArray();
+    Assert(PhoneBoxBridge.Slot(sameSlot[0].Id) == PhoneBoxBridge.Slot(sameSlot[1].Id), "fixture collision");
+    store.Finish("game", sameSlot, check, null);
+    var collisionPayload = JsonSerializer.SerializeToElement(PhoneBoxBridge.Snapshot(store, user), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+    Assert(!collisionPayload.GetProperty("items")[0].GetProperty("openable").GetBoolean()
+        && !collisionPayload.GetProperty("items")[1].GetProperty("openable").GetBoolean()
+        && PhoneBoxBridge.Open(store, user, PhoneBoxBridge.Slot(sameSlot[0].Id)) is null, "collisions fail closed");
+
+    var settingsPath = Path.Combine(root, "phonebox.json");
+    File.WriteAllText(settingsPath, JsonSerializer.Serialize(new
+    {
+        ownerId=user, webhookUrl="https://10.77.0.42:18443/api/push/household-news",
+        webhookToken=new string('x',40), certificateSha256=new string('a',64),
+    }));
+    var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        { ["News:PhoneBoxConfigPath"] = settingsPath }).Build();
+    Assert(PhoneBoxSettings.Load(config)?.OwnerId == user, "valid private settings");
+    File.WriteAllText(settingsPath, "{}");
+    Assert(PhoneBoxSettings.Load(config) is null, "invalid settings fail closed");
+    Console.WriteLine("PhoneBox: chronological gaming scope, user isolation, read/open and safe settings passed.");
+}
+finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Delete(root, true); }
+
+static void Assert(bool condition, string message)
+{
+    if (!condition) throw new InvalidOperationException(message);
+}

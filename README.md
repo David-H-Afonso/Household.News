@@ -6,8 +6,8 @@ A self-hosted newspaper-style reader for RSS and Steam announcements, opened at 
 
 | Container | Role | GHCR image |
 | --- | --- | --- |
-| `household-news-api` | ASP.NET Core 10 API, collector, and persistent SQLite data | `ghcr.io/david-h-afonso/household-news-api:0.3.0` |
-| `household-news-web` | Editorial reader assets and nginx proxy | `ghcr.io/david-h-afonso/household-news-web:0.3.0` |
+| `household-news-api` | ASP.NET Core 10 API, collector, and persistent SQLite data | `ghcr.io/david-h-afonso/household-news-api:0.4.0` |
+| `household-news-web` | Editorial reader assets and nginx proxy | `ghcr.io/david-h-afonso/household-news-web:0.4.0` |
 
 News has its own persistent volume and collector. For reading, Household Front **2.5.0 or later** mounts the reader at `/noticias` and forwards its existing access token on same-origin requests. The News API validates it with Household API `/auth/me`. The collector does not need Household to poll feeds. Keep the two News services on their dedicated network and join the existing `household-net` for the two application links. There is no shared database, JWT signing key, password file or additional login.
 
@@ -24,11 +24,15 @@ The [`main` workflow](.github/workflows/images.yml) builds and smoke-tests both 
 - [`Api/sources.json`](Api/sources.json) is a public example catalog. A read-only catalog mount and `News__CatalogPath` can select another supported catalog. Keep source IDs when editing it. To verify the loaded file without a user's token, run `dotnet Household.News.dll catalog-check` **inside the API container**; it prints its SHA-256.
 - To populate an enabled source from a downloaded XML feed, run `dotnet Household.News.dll import-rss <source-id> <file.xml>` inside the API container with the file available there. This inserts new rows without replacing existing articles or claiming a successful online poll.
 - **Refresh headlines** asks the collector to check eligible RSS feeds for this edition, then reloads the list. It respects feed backoff and does not speed up Steam requests. Headline cards keep a consistent size and chronological order. Nintenderos uses publisher page artwork when its RSS has no cover; Steam falls back to the official game art if the announcement has no image.
-- Opening a headline marks it as read and records the first and last opening for that account. Marking it unread preserves those dates. Interested and Not interested save the article and the last change date without hiding or ranking it. Notes are private and editable. `/data/news.db` stores articles and personal state. Use the SQLite online backup API to include changes committed in WAL, verify with `PRAGMA integrity_check` and encrypt the resulting snapshot.
+- Opening a headline marks it as read and records the first and last opening for that account. Marking it unread preserves those dates. Interested saves the article; Not interested saves it with the rating but hides it from the active list and PhoneBox for that account. The action can be undone immediately. Nothing is deleted or hidden from another user. Notes are private and editable. Use the SQLite online backup API to include changes committed in WAL, verify with `PRAGMA integrity_check` and encrypt the snapshot.
+- **PhoneBox (optional):** `News__PhoneBoxConfigPath` names a private, read-only JSON file containing `ownerId`, `webhookUrl`, `webhookToken` and `certificateSha256`. No file means no publication. The target must be a private HTTPS PhoneBox webhook at `/api/push/household-news`, pinned by certificate SHA-256. The panel receives only main-edition headlines, read marks and a numeric action ID; never notes, passwords or tokens. The local `phonebox-open <id>` command runs inside the container only after an explicit tap, records the open for the configured account and returns a public link. There is no unauthenticated write endpoint.
 - Set `NEWS_PUBLIC_URL` to the canonical Household HTTPS URL ending in `/noticias` for RSS. `NEWS_HOUSEHOLD_SESSION_URL` selects the trusted `/auth/me` endpoint; the default points to Household API on the shared Docker network. `NEWS_COLLECT=false` disables provider requests for isolated tests. `NEWS_API_IMAGE` and `NEWS_WEB_IMAGE` can pin verified digests.
+
+The operator supplied the FitGirl source image in `Web/assets/fitgirl-repacks.jpg`; its origin and reuse terms have not been independently verified.
 
 ```bash
 dotnet build Api/Household.News.csproj -c Release
+dotnet run --project tests/BridgeTests.csproj -c Release
 node --check Web/reader.js
 ```
 
@@ -40,4 +44,4 @@ Validate the old and new Compose and back up the News SQLite database before upd
 
 ## Future review and filters
 
-Add a review view for saved articles, interested and not interested, notes, source and date. The reader already records article IDs, bookmark dates, interest and notes per account. Leave chronological ordering and the existing unread filter in place until the review workflow is designed.
+Add a review view for saved articles, interested and not interested, notes, source and date. The reader records article IDs, bookmark dates, interest and notes per account. Chronological ordering and the unread filter remain; articles marked not interested stay in SQLite but are excluded from the active list.

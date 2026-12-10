@@ -3,9 +3,11 @@ using Microsoft.Data.Sqlite;
 namespace Household.News;
 
 public sealed record Article(string Id, string SourceId, string Source, string Kind, string Title, string Url,
-    long? PublishedAt, long? ReadAt);
+    long? PublishedAt, string? ImageUrl = null, long? ReadAt = null, long? SavedAt = null,
+    string? Interest = null, string? Note = null);
 public sealed record ArticlePage(IReadOnlyList<Article> Items, string? Next);
-public sealed record FeedStatus(string Id, string Name, string Kind, long? CheckedAt, long? LastSuccessAt, string? Error);
+public sealed record ArticleState(long? ReadAt, long? SavedAt, string? Interest, string? Note);
+public sealed record FeedStatus(string Id, string Name, string Kind, string Edition, long? CheckedAt, long? LastSuccessAt, string? Error);
 public sealed record PollState(long NextAt, long? CheckedAt, long? LastSuccessAt, string? ETag, string? LastModified, bool RateLimited = false);
 
 public sealed class NewsStore(string path)
@@ -13,27 +15,70 @@ public sealed class NewsStore(string path)
     private const int PageSize = 40;
     private readonly string _file = Path.GetFullPath(path);
 
-    public void Initialize(IReadOnlyList<NewsSource> sources)
+    public void Initialize(IReadOnlyList<NewsSource> sources, Guid? legacyReader = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_file)!);
         using var db = Open();
+        using (var wal = db.CreateCommand())
+        {
+            wal.CommandText = "PRAGMA journal_mode=WAL";
+            wal.ExecuteNonQuery();
+        }
+        using var tx = db.BeginTransaction();
         using var schema = db.CreateCommand();
+        schema.Transaction = tx;
         schema.CommandText = """
-            PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS sources (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, active INTEGER NOT NULL,
                 next_at INTEGER NOT NULL DEFAULT 0, checked_at INTEGER, last_success_at INTEGER,
-                etag TEXT, last_modified TEXT, error TEXT, rate_limited INTEGER NOT NULL DEFAULT 0
+                etag TEXT, last_modified TEXT, error TEXT, rate_limited INTEGER NOT NULL DEFAULT 0,
+                edition TEXT NOT NULL DEFAULT 'portada'
             );
             CREATE TABLE IF NOT EXISTS articles (
                 id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id), title TEXT NOT NULL,
-                url TEXT NOT NULL, published_at INTEGER, read_at INTEGER
+                url TEXT NOT NULL, published_at INTEGER, read_at INTEGER, image_url TEXT
             );
             CREATE INDEX IF NOT EXISTS timeline ON articles (COALESCE(published_at, -1) DESC, id DESC);
+            CREATE TABLE IF NOT EXISTS article_state (
+                user_id TEXT NOT NULL, article_id TEXT NOT NULL REFERENCES articles(id),
+                read_at INTEGER, saved_at INTEGER, interest TEXT CHECK (interest IN ('interested', 'not-interested')),
+                note TEXT, PRIMARY KEY (user_id, article_id)
+            );
+            CREATE TABLE IF NOT EXISTS news_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             """;
         schema.ExecuteNonQuery();
 
-        using var tx = db.BeginTransaction();
+        schema.CommandText = "SELECT count(*) FROM pragma_table_info('articles') WHERE name='image_url'";
+        if ((long)schema.ExecuteScalar()! == 0)
+        {
+            schema.CommandText = """
+                ALTER TABLE articles ADD COLUMN image_url TEXT;
+                UPDATE sources SET etag=NULL, last_modified=NULL,
+                    next_at=CASE WHEN rate_limited THEN next_at ELSE 0 END WHERE kind='rss';
+                """;
+            schema.ExecuteNonQuery();
+        }
+        schema.CommandText = "SELECT count(*) FROM pragma_table_info('sources') WHERE name='edition'";
+        if ((long)schema.ExecuteScalar()! == 0)
+        {
+            schema.CommandText = "ALTER TABLE sources ADD COLUMN edition TEXT NOT NULL DEFAULT 'portada'";
+            schema.ExecuteNonQuery();
+        }
+
+        // The old single-reader marks are not assigned to the first person who signs in.
+        // Import them once, only when the owner was explicitly configured.
+        if (legacyReader is Guid owner)
+        {
+            schema.CommandText = """
+                INSERT OR IGNORE INTO article_state(user_id,article_id,read_at)
+                SELECT $owner,id,read_at FROM articles WHERE read_at IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM news_metadata WHERE key='legacy-reader');
+                INSERT OR IGNORE INTO news_metadata(key,value) VALUES ('legacy-reader',$owner);
+                """;
+            schema.Parameters.AddWithValue("$owner", owner.ToString("D"));
+            schema.ExecuteNonQuery();
+        }
+
         using var disable = db.CreateCommand();
         disable.Transaction = tx;
         disable.CommandText = "UPDATE sources SET active=0";
@@ -44,12 +89,13 @@ public sealed class NewsStore(string path)
             using var upsert = db.CreateCommand();
             upsert.Transaction = tx;
             upsert.CommandText = """
-                INSERT INTO sources(id,name,kind,active) VALUES($id,$name,$kind,1)
-                ON CONFLICT(id) DO UPDATE SET name=excluded.name,kind=excluded.kind,active=1
+                INSERT INTO sources(id,name,kind,active,edition) VALUES($id,$name,$kind,1,$edition)
+                ON CONFLICT(id) DO UPDATE SET name=excluded.name,kind=excluded.kind,active=1,edition=excluded.edition
                 """;
             upsert.Parameters.AddWithValue("$id", source.Id);
             upsert.Parameters.AddWithValue("$name", source.Name);
             upsert.Parameters.AddWithValue("$kind", source.Kind);
+            upsert.Parameters.AddWithValue("$edition", source.Edition);
             upsert.ExecuteNonQuery();
         }
 
@@ -84,11 +130,12 @@ public sealed class NewsStore(string path)
     {
         using var db = Open();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "SELECT id,name,kind,checked_at,last_success_at,error FROM sources WHERE active=1 ORDER BY kind,name";
+        cmd.CommandText = "SELECT id,name,kind,edition,checked_at,last_success_at,error FROM sources WHERE active=1 ORDER BY kind,name";
         using var rows = cmd.ExecuteReader();
         var result = new List<FeedStatus>();
         while (rows.Read())
-            result.Add(new FeedStatus(rows.GetString(0), rows.GetString(1), rows.GetString(2), Number(rows, 3), Number(rows, 4), Text(rows, 5)));
+            result.Add(new FeedStatus(rows.GetString(0), rows.GetString(1), rows.GetString(2), rows.GetString(3),
+                Number(rows, 4), Number(rows, 5), Text(rows, 6)));
         return result;
     }
 
@@ -96,22 +143,7 @@ public sealed class NewsStore(string path)
     {
         using var db = Open();
         using var tx = db.BeginTransaction();
-        foreach (var item in items)
-        {
-            using var upsert = db.CreateCommand();
-            upsert.Transaction = tx;
-            upsert.CommandText = """
-                INSERT INTO articles(id,source_id,title,url,published_at) VALUES($id,$source,$title,$url,$published)
-                ON CONFLICT(id) DO UPDATE SET title=excluded.title,url=excluded.url,
-                    published_at=COALESCE(excluded.published_at,articles.published_at)
-                """;
-            upsert.Parameters.AddWithValue("$id", item.Id);
-            upsert.Parameters.AddWithValue("$source", source);
-            upsert.Parameters.AddWithValue("$title", item.Title);
-            upsert.Parameters.AddWithValue("$url", item.Url);
-            upsert.Parameters.AddWithValue("$published", Value(item.PublishedAt));
-            upsert.ExecuteNonQuery();
-        }
+        WriteArticles(db, tx, source, items, refresh: true);
 
         using var update = db.CreateCommand();
         update.Transaction = tx;
@@ -131,18 +163,66 @@ public sealed class NewsStore(string path)
         tx.Commit();
     }
 
-    public ArticlePage List(bool unread, string? before)
+    public int ImportSnapshot(string source, IReadOnlyList<Article> items)
+    {
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        using var known = db.CreateCommand();
+        known.Transaction = tx;
+        known.CommandText = "SELECT count(*) FROM sources WHERE id=$id AND active=1 AND kind='rss'";
+        known.Parameters.AddWithValue("$id", source);
+        if ((long)known.ExecuteScalar()! != 1) throw new InvalidOperationException("Activa la fuente RSS antes de importar.");
+        var inserted = WriteArticles(db, tx, source, items, refresh: false);
+        tx.Commit();
+        return inserted;
+    }
+
+    private static int WriteArticles(SqliteConnection db, SqliteTransaction tx, string source,
+        IReadOnlyList<Article> items, bool refresh)
+    {
+        var written = 0;
+        const string insert = """
+            INSERT INTO articles(id,source_id,title,url,published_at,image_url) VALUES($id,$source,$title,$url,$published,$image)
+            ON CONFLICT(id)
+            """;
+        var conflict = refresh ? """
+            DO UPDATE SET title=excluded.title,url=excluded.url,
+                published_at=COALESCE(excluded.published_at,articles.published_at),
+                image_url=COALESCE(excluded.image_url,articles.image_url)
+            """ : "DO NOTHING";
+        foreach (var item in items)
+        {
+            using var upsert = db.CreateCommand();
+            upsert.Transaction = tx;
+            upsert.CommandText = insert + " " + conflict;
+            upsert.Parameters.AddWithValue("$id", item.Id);
+            upsert.Parameters.AddWithValue("$source", source);
+            upsert.Parameters.AddWithValue("$title", item.Title);
+            upsert.Parameters.AddWithValue("$url", item.Url);
+            upsert.Parameters.AddWithValue("$published", Value(item.PublishedAt));
+            upsert.Parameters.AddWithValue("$image", Value(item.ImageUrl));
+            written += upsert.ExecuteNonQuery();
+        }
+        return written;
+    }
+
+    public ArticlePage List(Guid user, string edition, bool unread, string? before)
     {
         using var db = Open();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
-            SELECT a.id,a.source_id,s.name,s.kind,a.title,a.url,a.published_at,a.read_at
-            FROM articles a JOIN sources s ON s.id=a.source_id WHERE s.active=1
-            AND ($unread=0 OR a.read_at IS NULL)
+            SELECT a.id,a.source_id,s.name,s.kind,a.title,a.url,a.published_at,a.image_url,
+                state.read_at,state.saved_at,state.interest,state.note
+            FROM articles a JOIN sources s ON s.id=a.source_id
+            LEFT JOIN article_state state ON state.article_id=a.id AND state.user_id=$user WHERE s.active=1 AND s.edition=$edition
+            AND ($unread=0 OR state.read_at IS NULL)
             AND ($before IS NULL OR (COALESCE(a.published_at,-1), a.id) <
-                (SELECT COALESCE(published_at,-1), id FROM articles WHERE id=$before))
+                (SELECT COALESCE(prior.published_at,-1), prior.id FROM articles prior
+                    JOIN sources previous ON previous.id=prior.source_id WHERE prior.id=$before AND previous.edition=$edition))
             ORDER BY COALESCE(a.published_at,-1) DESC, a.id DESC LIMIT $limit
             """;
+        cmd.Parameters.AddWithValue("$user", user.ToString("D"));
+        cmd.Parameters.AddWithValue("$edition", edition);
         cmd.Parameters.AddWithValue("$unread", unread ? 1 : 0);
         cmd.Parameters.AddWithValue("$before", Value(before));
         cmd.Parameters.AddWithValue("$limit", PageSize + 1);
@@ -150,19 +230,43 @@ public sealed class NewsStore(string path)
         var items = new List<Article>();
         while (rows.Read())
             items.Add(new Article(rows.GetString(0), rows.GetString(1), rows.GetString(2), rows.GetString(3),
-                rows.GetString(4), rows.GetString(5), Number(rows, 6), Number(rows, 7)));
+                rows.GetString(4), rows.GetString(5), Number(rows, 6), Text(rows, 7), Number(rows, 8),
+                Number(rows, 9), Text(rows, 10), Text(rows, 11)));
         return items.Count > PageSize ? new ArticlePage(items.Take(PageSize).ToArray(), items[PageSize-1].Id) : new ArticlePage(items, null);
     }
 
-    public bool SetRead(string id, bool read)
+    public ArticleState? SetRead(Guid user, string id, bool read) => WriteState(user, id, "reading", read: read);
+    public ArticleState? SetSaved(Guid user, string id, bool saved) => WriteState(user, id, "saved", saved: saved);
+    public ArticleState? SetInterest(Guid user, string id, string? interest) => WriteState(user, id, "interest", interest: interest);
+    public ArticleState? SetNote(Guid user, string id, string? note) => WriteState(user, id, "note", note: note);
+
+    private ArticleState? WriteState(Guid user, string id, string field, bool read = false, bool saved = false,
+        string? interest = null, string? note = null)
     {
         using var db = Open();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "UPDATE articles SET read_at=CASE WHEN $read=1 THEN COALESCE(read_at,$at) ELSE NULL END WHERE id=$id";
-        cmd.Parameters.AddWithValue("$read", read ? 1 : 0);
-        cmd.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        cmd.CommandText = """
+            INSERT INTO article_state(user_id,article_id,read_at,saved_at,interest,note)
+            SELECT $user,a.id,$read,$saved,$interest,$note FROM articles a WHERE a.id=$id
+            ON CONFLICT(user_id,article_id) DO UPDATE SET
+                read_at=CASE WHEN $field<>'reading' THEN article_state.read_at
+                    WHEN excluded.read_at IS NULL THEN NULL ELSE COALESCE(article_state.read_at,excluded.read_at) END,
+                saved_at=CASE WHEN $field='saved' AND excluded.saved_at IS NULL THEN NULL
+                    ELSE COALESCE(article_state.saved_at,excluded.saved_at) END,
+                interest=CASE WHEN $field='interest' THEN excluded.interest ELSE article_state.interest END,
+                note=CASE WHEN $field='note' THEN excluded.note ELSE article_state.note END
+            RETURNING read_at,saved_at,interest,note
+            """;
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        cmd.Parameters.AddWithValue("$user", user.ToString("D"));
         cmd.Parameters.AddWithValue("$id", id);
-        return cmd.ExecuteNonQuery() == 1;
+        cmd.Parameters.AddWithValue("$field", field);
+        cmd.Parameters.AddWithValue("$read", Value(read ? now : (long?)null));
+        cmd.Parameters.AddWithValue("$saved", Value(saved || interest is not null || note is not null ? now : (long?)null));
+        cmd.Parameters.AddWithValue("$interest", Value(interest));
+        cmd.Parameters.AddWithValue("$note", Value(note));
+        using var row = cmd.ExecuteReader();
+        return row.Read() ? new ArticleState(Number(row, 0), Number(row, 1), Text(row, 2), Text(row, 3)) : null;
     }
 
     private SqliteConnection Open()

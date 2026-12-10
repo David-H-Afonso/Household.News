@@ -3,6 +3,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -16,12 +17,29 @@ public sealed class SourceLimited(long waitSeconds) : Exception("La fuente ha li
 
 public sealed class FeedReader(HttpClient http)
 {
-    private const int MaxBytes = 2 * 1024 * 1024;
+    internal const int MaxBytes = 2 * 1024 * 1024;
+    private static readonly XNamespace Media = "http://search.yahoo.com/mrss/";
+    private static readonly HashSet<string> RssImageHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "assetsio.gnwcdn.com", "www.eurogamer.es", "www.gamingonlinux.com", "i.blogs.es", "cdn.factorio.com",
+        "webcdn.factorio.com", "www.factorio.com", "wow.zamimg.com", "www.gematsu.com", "www.muylinux.com",
+        "www.nintenderos.com", "i.ytimg.com",
+        "imagenes.elpais.com", "img.europapress.es", "static.eldiario.es", "imagenes.20minutos.es", "e00-elmundo.uecdn.es",
+        "www.abc.es", "static.abc.es", "fitgirl-repacks.site",
+    };
+    private static readonly HashSet<string> SteamImageHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "clan.cloudflare.steamstatic.com", "clan.fastly.steamstatic.com", "cdn.cloudflare.steamstatic.com",
+        "shared.cloudflare.steamstatic.com", "cdn.akamai.steamstatic.com", "shared.fastly.steamstatic.com", "shared.steamstatic.com",
+    };
+    private static readonly Regex HtmlImage = new("<img\\b[^>]*?\\s(?:src|data-src)\\s*=\\s*(?:\"([^\"]+)\"|'([^']+)')",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex SteamImage = new(@"\[img\]([^\[]+)\[/img\]", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
 
     public async Task<FeedResult> Read(NewsSource source, PollState previous, CancellationToken token)
     {
         var url = source.Kind == "steam"
-            ? $"https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid={source.AppId}&count=2&maxlength=1&feeds=steam_community_announcements"
+            ? $"https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid={source.AppId}&count=2&maxlength=3000&feeds=steam_community_announcements"
             : source.Url!;
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         if (previous.ETag is not null) request.Headers.TryAddWithoutValidation("If-None-Match", previous.ETag);
@@ -66,7 +84,8 @@ public sealed class FeedReader(HttpClient http)
         if (!atom && root.Name.LocalName != "rss") throw new InvalidDataException("Formato RSS/Atom no reconocido.");
         var container = atom ? root : Child(root, "channel") ?? throw new InvalidDataException("Canal RSS ausente.");
         var result = new Dictionary<string, Article>();
-        foreach (var row in container.Elements().Where(item => item.Name.LocalName == (atom ? "entry" : "item")).Take(50))
+        var feedUri = new Uri(source.Url!);
+        foreach (var row in container.Elements().Where(item => item.Name.LocalName == (atom ? "entry" : "item")))
         {
             var link = atom
                 ? row.Elements().FirstOrDefault(element => element.Name.LocalName == "link"
@@ -81,7 +100,7 @@ public sealed class FeedReader(HttpClient http)
             var time = DateTimeOffset.TryParse(date?.Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var stamp)
                 ? stamp.ToUnixTimeSeconds() : (long?)null;
             var id = Id(source.Id, string.IsNullOrEmpty(key) ? uri.AbsoluteUri : key);
-            result.TryAdd(id, new Article(id, source.Id, source.Name, source.Kind, title, uri.AbsoluteUri, time, null));
+            result.TryAdd(id, new Article(id, source.Id, source.Name, source.Kind, title, uri.AbsoluteUri, time, RssImage(row, feedUri)));
         }
         return result.Values.ToArray();
     }
@@ -102,10 +121,56 @@ public sealed class FeedReader(HttpClient http)
             if (title.Length == 0) continue;
             var date = row.TryGetProperty("date", out var raw) && raw.TryGetInt64(out var number) && number > 0 ? number : (long?)null;
             var id = Id(source.Id, gid);
+            var contents = row.TryGetProperty("contents", out var text) && text.ValueKind == JsonValueKind.String ? text.GetString() : null;
+            var image = SteamImage.Matches(contents ?? "").Select(match => SafeImage(
+                match.Groups[1].Value.Replace("{STEAM_CLAN_IMAGE}", "https://clan.cloudflare.steamstatic.com/images", StringComparison.Ordinal),
+                null, SteamImageHosts)).FirstOrDefault(uri => uri is not null);
             result.TryAdd(id, new Article(id, source.Id, source.Name, source.Kind, title,
-                "https://store.steampowered.com/news/externalpost/steam_community_announcements/" + gid, date, null));
+                "https://store.steampowered.com/news/externalpost/steam_community_announcements/" + gid, date, image));
         }
         return result.Values.ToArray();
+    }
+
+    private static string? RssImage(XElement row, Uri feed)
+    {
+        var attachments = row.Elements().SelectMany(child => child.Name == Media + "group" ? child.Elements() : [child]);
+        foreach (var attachment in attachments)
+        {
+            var type = (string?)attachment.Attribute("type");
+            var imageType = type?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) == true;
+            var typeSaysImage = imageType || (string?)attachment.Attribute("medium") == "image";
+            var candidate = attachment switch
+            {
+                { Name: var name } when name == Media + "thumbnail" || name == Media + "content" && (typeSaysImage || type is null)
+                    => (string?)attachment.Attribute("url"),
+                { Name.LocalName: "enclosure" } when imageType => (string?)attachment.Attribute("url"),
+                { Name.LocalName: "link" } when (string?)attachment.Attribute("rel") == "enclosure" && imageType
+                    => (string?)attachment.Attribute("href"),
+                _ => null,
+            };
+            if (SafeImage(candidate, feed, RssImageHosts) is string image) return image;
+        }
+
+        foreach (var snippet in row.Elements().Where(node => node.Name.LocalName is "description" or "encoded" or "summary" or "content"))
+        {
+            foreach (Match match in HtmlImage.Matches(snippet.Value))
+            {
+                var location = match.Groups[match.Groups[1].Success ? 1 : 2].Value;
+                if (SafeImage(location, feed, RssImageHosts) is string image) return image;
+            }
+        }
+        return null;
+    }
+
+    private static string? SafeImage(string? raw, Uri? baseUri, HashSet<string> hosts)
+    {
+        var value = WebUtility.HtmlDecode(raw)?.Trim();
+        if (value is not { Length: > 0 and <= 2048 }) return null;
+        var parsed = baseUri is null ? Uri.TryCreate(value, UriKind.Absolute, out var uri) : Uri.TryCreate(baseUri, value, out uri);
+        if (!parsed || uri is null)
+            return null;
+        return uri.Scheme == "https" && uri.IsDefaultPort && uri.UserInfo.Length == 0 && hosts.Contains(uri.Host)
+            ? uri.AbsoluteUri : null;
     }
 
     private static XElement? Child(XElement element, string name) => element.Elements().FirstOrDefault(part => part.Name.LocalName == name);
@@ -119,10 +184,12 @@ public sealed class FeedReader(HttpClient http)
 
 internal static class RssOutput
 {
-    public static string Build(IReadOnlyList<Article> items, string origin)
+    public static string Build(IReadOnlyList<Article> items, string origin, string edition)
     {
-        var channel = new XElement("channel", new XElement("title", "Noticias · Household"), new XElement("link", origin),
-            new XElement("description", "Titulares recientes de RSS y Steam."));
+        var spanish = edition == EditionName.Spain;
+        var channel = new XElement("channel", new XElement("title", spanish ? "Actualidad española · Household" : "Noticias · Household"),
+            new XElement("link", spanish ? origin + (origin.Contains('?') ? "&" : "?") + "edicion=espana" : origin),
+            new XElement("description", spanish ? "Titulares de política y actualidad española." : "Titulares recientes de RSS y Steam."));
         foreach (var article in items)
         {
             var row = new XElement("item", new XElement("title", article.Title), new XElement("link", article.Url),

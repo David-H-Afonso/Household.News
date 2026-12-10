@@ -1,6 +1,6 @@
 FROM nginxinc/nginx-unprivileged:stable-alpine
 LABEL org.opencontainers.image.source="https://github.com/David-H-Afonso/Household.News" \
-      org.opencontainers.image.description="Private mobile reader for Household News"
+      org.opencontainers.image.description="Editorial reader and same-origin proxy for Household News"
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY index.html reader.js styles.css /usr/share/nginx/html/
 EXPOSE 8080

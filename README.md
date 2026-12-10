@@ -2,36 +2,29 @@
 
 **English** · [Español](README.es.md) · [Container build](.github/workflows/images.yml)
 
-A self-hosted reader for RSS and Steam announcements. Read or unread status is stored on the server, so the web reader keeps it across devices. The first release is a single-reader pilot with three RSS feeds and two Steam games.
+A self-hosted newspaper-style reader for RSS and Steam announcements, opened at `/noticias` with the same account and session as Household. Read status, bookmarks, interest and private notes are stored per account and shared across browsers.
 
 | Container | Role | GHCR image |
 | --- | --- | --- |
-| `household-news-api` | ASP.NET Core 10 API, collector, and persistent SQLite data | `ghcr.io/david-h-afonso/household-news-api:0.1.0` |
-| `household-news-web` | Responsive, authenticated reader and nginx proxy | `ghcr.io/david-h-afonso/household-news-web:0.1.0` |
+| `household-news-api` | ASP.NET Core 10 API, collector, and persistent SQLite data | `ghcr.io/david-h-afonso/household-news-api:0.2.0` |
+| `household-news-web` | Editorial reader assets and nginx proxy | `ghcr.io/david-h-afonso/household-news-web:0.2.0` |
 
-The API is reachable by the reader on a dedicated Docker network. Neither service needs the Household API, frontend, or databases.
+News has its own persistent volume and collector. For reading, Household Front **2.5.0 or later** mounts the reader at `/noticias` and forwards its existing access token on same-origin requests. The News API validates it with Household API `/auth/me`. The collector does not need Household to poll feeds. Keep the two News services on their dedicated network and join the existing `household-net` for the two application links. There is no shared database, JWT signing key, password file or additional login.
 
 ## Run from the container images
 
-On a Linux host with Docker Compose and `htpasswd`, create an authentication file outside the repository. `htpasswd` prompts for your password:
+Merge [`casaos/news.compose.yml`](casaos/news.compose.yml) into the same Compose project as Household. Open **`/noticias` on your Household HTTPS origin**. The optional loopback listener on `6094` is for service checks; in normal operation use Household's proxy. API requests and `/rss.xml` require a Household bearer token. From the reader you can download the RSS without entering credentials again.
 
-```bash
-install -d -m 700 "$HOME/.config/household-news"
-export NEWS_HTPASSWD_PATH="$HOME/.config/household-news/news.htpasswd"
-test -e "$NEWS_HTPASSWD_PATH" || htpasswd -cB "$NEWS_HTPASSWD_PATH" reader
-chmod 644 "$NEWS_HTPASSWD_PATH"
-docker compose -p household-news -f casaos/news.compose.yml up -d --wait
-```
-
-The private directory protects the password hashes on the host. The read-only mount lets unprivileged nginx read the file. Open **`http://127.0.0.1:6094`** on that host and sign in. For mobile access, use a private HTTPS reverse proxy or VPN; the default bind is loopback-only. The health endpoint is `/healthz`; the reader, `/api/` and `/rss.xml` require authentication.
+**Games and technology** is the default edition. **Spanish current affairs** is a separate tab (`/noticias?edicion=espana`) and feed (`/rss.xml?edition=espana`). Set `"edition": "espana"` on a Spanish current affairs source; older catalogs default to `portada`.
 
 The [`main` workflow](.github/workflows/images.yml) builds and smoke-tests both Linux/amd64 images before publishing them to GHCR. It tags them with the version in `Api/Household.News.csproj` and the commit SHA. GitHub may create the packages with private visibility; in that case, use an authorized registry login to pull them. The workflow does not deploy a host.
 
 ## Configure and verify
 
-- The pilot catalog is [`Api/sources.json`](Api/sources.json): Eurogamer.es, GamingOnLinux, the Factorio blog, and Steam announcements for Portal and Factorio. A read-only catalog mount and `News__CatalogPath` can select another supported catalog. Keep source IDs when editing it.
-- **Refresh list** reloads the stored articles. The collector contacts the providers in the background. Opening an article or using **Mark as read** stores its status; **Mark as unread** reverses it. `/rss.xml` provides headlines; a third-party RSS client does not share the reader's marks.
-- `NEWS_COLLECT=false` disables provider requests for isolated tests. `NEWS_API_IMAGE` and `NEWS_WEB_IMAGE` override the image references if you need to pin a verified digest.
+- [`Api/sources.json`](Api/sources.json) is a public example catalog. A read-only catalog mount and `News__CatalogPath` can select another supported catalog. Keep source IDs when editing it. To verify the loaded file without a user's token, run `dotnet Household.News.dll catalog-check` **inside the API container**; it prints its SHA-256.
+- To populate an enabled source from a downloaded XML feed, run `dotnet Household.News.dll import-rss <source-id> <file.xml>` inside the API container with the file available there. This inserts new rows without replacing existing articles or claiming a successful online poll.
+- **Refresh list** reloads the stored articles in chronological order. Opening an article marks it as read. You can bookmark any headline or mark it **Interested** or **Not interested**; either vote saves the article without hiding or ranking it. A private note can be added, edited or cleared at any time. Only available publisher images and logos are displayed; Steam uses the official game cover when the announcement has no image.
+- Set `NEWS_PUBLIC_URL` to the canonical Household HTTPS URL ending in `/noticias` for RSS. `NEWS_HOUSEHOLD_SESSION_URL` selects the trusted `/auth/me` endpoint; the default points to Household API on the shared Docker network. `NEWS_COLLECT=false` disables provider requests for isolated tests. `NEWS_API_IMAGE` and `NEWS_WEB_IMAGE` can pin verified digests.
 
 ```bash
 dotnet build Api/Household.News.csproj -c Release
@@ -40,6 +33,10 @@ node --check Web/reader.js
 
 ## Attach to an existing Household app in CasaOS
 
-Use [`casaos/news.compose.yml`](casaos/news.compose.yml) for the two new services, their network and their own data volume. For a Household app with the standard two-service layout, [`casaos/prepare_compose.py`](casaos/prepare_compose.py) can generate a private replacement candidate with Python and PyYAML. It preserves the `x-casaos` metadata and names, keeps the existing data mounts, and removes only the supported legacy or redundant settings. It never writes the active Compose file or deploys.
+For a Household app with the standard two-service layout, [`casaos/prepare_compose.py`](casaos/prepare_compose.py) can generate a private candidate with Python and PyYAML. It preserves `x-casaos`, names, and existing mounts. On an existing News installation, update the two image references and their shared-network membership in place, keep the catalog mount and volume, and remove the old `htpasswd` bind. Keep the former host as a redirect to Household `/noticias` if it is still bookmarked.
 
-Validate the original and the candidate privately with `docker compose config`. Preserve the existing project's Compose file and image digests before replacing it. The reader's data lives in its volume; replacing or updating the image does not require moving Household's data.
+Validate the old and new Compose and back up the News SQLite database before updating. For legacy reading marks, set `NEWS_LEGACY_READER_USER_ID` to the verified Household account ID of the old reader. Migration imports those marks once and leaves the original rows intact; without a confirmed ID it does not assign them to another account. The update does not require moving Household's data.
+
+## Future review and filters
+
+Add a review view for saved articles, interested and not interested, notes, source and date. The reader already records article IDs, bookmark dates, interest and notes per account. Leave chronological ordering and the existing unread filter in place until the review workflow is designed.

@@ -66,21 +66,28 @@ def clean_api(config):
         keys.append('DatabaseSettings__DatabasePath')
     for key in keys:
         del env[key]
-    if keys:
-        config['environment'] = env
+    if 'OPENAI_API_KEY' not in env or env['OPENAI_API_KEY'] is None:
+        env['OPENAI_API_KEY'] = ''
+    config['environment'] = env
     return sorted(keys)
 
 
 def clean_front(config):
     env = environment(config)
-    keys = [key for key in ('OPENAI_API_KEY',) if key in env]
+    keys = []
+    mask_openai_global(env, keys)
     if 'API_BASE_URL' in env and env['API_BASE_URL'] == '':
         keys.append('API_BASE_URL')  # Empty already falls back in the existing nginx image.
-    for key in keys:
-        del env[key]
-    if keys:
-        config['environment'] = env
+        del env['API_BASE_URL']
+    config['environment'] = env
     return keys
+
+
+def mask_openai_global(env, removed):
+    # An explicit empty value blocks CasaOS from injecting its global credential.
+    if env.get('OPENAI_API_KEY'):
+        removed.append('OPENAI_API_KEY')
+    env['OPENAI_API_KEY'] = ''
 
 
 def assert_supported(doc):
@@ -96,9 +103,16 @@ def prepare(original, fragment):
     assert_supported(original)
     if set(fragment.get('services', {})) != NEWS_SERVICES:
         raise ValueError('El fragmento no contiene exactamente los dos servicios de Noticias.')
+    shared = 'household-net'
+    if shared not in original.get('networks', {}) or any(
+        shared not in original['services'][service].get('networks', {}) for service in ORIGINAL_SERVICES
+    ):
+        raise ValueError('El front y la API de Household deben estar conectados a household-net.')
     for key in ('services', 'networks', 'volumes'):
         target = original.setdefault(key, {})
-        additions = fragment[key]
+        additions = dict(fragment[key])
+        if key == 'networks' and additions.get(shared) == {}:
+            del additions[shared]
         if target.keys() & additions.keys():
             raise ValueError('Colisión de un nombre existente en el Compose.')
         target.update(additions)

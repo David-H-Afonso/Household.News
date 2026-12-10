@@ -1,34 +1,36 @@
 services:
   household-news-api:
-    image: ${NEWS_API_IMAGE:-ghcr.io/david-h-afonso/household-news-api:0.1.0}
+    image: ${NEWS_API_IMAGE:-ghcr.io/david-h-afonso/household-news-api:0.2.0}
     restart: unless-stopped
     environment:
       News__Collect: ${NEWS_COLLECT:-true}
+      News__HouseholdSessionUrl: ${NEWS_HOUSEHOLD_SESSION_URL:-http://household-api:8080/auth/me}
+      News__PublicUrl: ${NEWS_PUBLIC_URL:-}
+      News__LegacyReaderUserId: ${NEWS_LEGACY_READER_USER_ID:-}
+      OPENAI_API_KEY: ""
     volumes:
       - household-news-data:/data
     networks:
       - household-news
+      - household-net
   household-news-web:
-    image: ${NEWS_WEB_IMAGE:-ghcr.io/david-h-afonso/household-news-web:0.1.0}
+    image: ${NEWS_WEB_IMAGE:-ghcr.io/david-h-afonso/household-news-web:0.2.0}
     restart: unless-stopped
+    environment:
+      OPENAI_API_KEY: ""
     depends_on:
       household-news-api:
         condition: service_healthy
     networks:
       - household-news
+      - household-net
     ports:
       - "127.0.0.1:6094:8080"
-    volumes:
-      - type: bind
-        source: ${NEWS_HTPASSWD_PATH:-/DATA/AppData/household-news/secrets/news.htpasswd}
-        target: /run/secrets/news.htpasswd
-        read_only: true
-        bind:
-          create_host_path: false
 
 networks:
   household-news:
     driver: bridge
+  household-net: {}
 
 volumes:
   household-news-data: {}

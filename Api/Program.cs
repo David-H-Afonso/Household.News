@@ -1,15 +1,39 @@
+using System.Net;
 using System.Text.RegularExpressions;
+using System.Text.Json.Serialization;
 using Household.News;
 
-if (args is ["healthcheck"])
+if (args is ["healthcheck" or "catalog-check"])
 {
     using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(3) };
-    try { return (await client.GetAsync("http://127.0.0.1:8080/healthz")).IsSuccessStatusCode ? 0 : 1; }
+    var checkCatalog = args[0] == "catalog-check";
+    try
+    {
+        using var response = await client.GetAsync("http://127.0.0.1:8080" + (checkCatalog ? "/internal/catalog-sha256" : "/healthz"));
+        if (!response.IsSuccessStatusCode) return 1;
+        if (checkCatalog) Console.WriteLine(await response.Content.ReadAsStringAsync());
+        return 0;
+    }
     catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException) { return 1; }
 }
 
+if (args is ["import-rss", var sourceId, var file])
+{
+    var config = WebApplication.CreateBuilder([]).Configuration;
+    var source = Catalog.Load(config).Sources.SingleOrDefault(item => item.Id == sourceId && item.Kind == "rss");
+    if (source is null) throw new InvalidOperationException("La fuente no figura como RSS en el catálogo.");
+    using var stream = File.OpenRead(file);
+    if (stream.Length > FeedReader.MaxBytes) throw new InvalidDataException("RSS fuera del límite de 2 MiB.");
+    var articles = FeedReader.ReadXml(stream, source);
+    SQLitePCL.Batteries_V2.Init();
+    var target = new NewsStore(config["News:DatabasePath"] ?? "data/news.db");
+    Console.WriteLine($"Importadas {target.ImportSnapshot(source.Id, articles)} de {articles.Count} entradas de {source.Id}.");
+    return 0;
+}
+
 var builder = WebApplication.CreateBuilder(args);
-builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 4096);
+builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 8192);
+_ = HouseholdSession.SessionEndpoint(builder.Configuration["News:HouseholdSessionUrl"]);
 builder.Services.AddSingleton(Catalog.Load(builder.Configuration));
 builder.Services.AddSingleton(new NewsStore(builder.Configuration["News:DatabasePath"] ?? "data/news.db"));
 builder.Services.AddHttpClient<FeedReader>(http =>
@@ -22,12 +46,30 @@ builder.Services.AddHttpClient<FeedReader>(http =>
     UseCookies = false,
     AutomaticDecompression = System.Net.DecompressionMethods.All,
 });
+builder.Services.AddHttpClient<HouseholdSession>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(5);
+    client.MaxResponseContentBufferSize = 16384;
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+{
+    AllowAutoRedirect = false,
+    UseCookies = false,
+    UseProxy = false,
+    PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+});
 builder.Services.AddHostedService<Collector>();
 
 var app = builder.Build();
 SQLitePCL.Batteries_V2.Init();
 var store = app.Services.GetRequiredService<NewsStore>();
-store.Initialize(app.Services.GetRequiredService<Catalog>().Sources);
+var legacyReader = builder.Configuration["News:LegacyReaderUserId"];
+if (!string.IsNullOrEmpty(legacyReader) && (!Guid.TryParse(legacyReader, out var legacyId) || legacyId == Guid.Empty))
+    throw new InvalidOperationException("News:LegacyReaderUserId debe ser un ID de usuario de Household.");
+store.Initialize(app.Services.GetRequiredService<Catalog>().Sources, string.IsNullOrEmpty(legacyReader) ? null : Guid.Parse(legacyReader));
+var publicUrl = builder.Configuration["News:PublicUrl"];
+if (!string.IsNullOrWhiteSpace(publicUrl) && (!Uri.TryCreate(publicUrl, UriKind.Absolute, out var configuredUrl)
+    || configuredUrl.Scheme is not ("http" or "https") || configuredUrl.UserInfo.Length != 0))
+    throw new InvalidOperationException("News:PublicUrl debe ser una URL HTTP o HTTPS.");
 
 app.Use(async (http, next) =>
 {
@@ -35,24 +77,55 @@ app.Use(async (http, next) =>
     await next(http);
 });
 app.MapGet("/healthz", (NewsStore news) => news.Check() ? Results.Ok(new { status = "ok" }) : Results.StatusCode(503));
-app.MapGet("/api/sources", (NewsStore news) => news.Sources());
-app.MapGet("/api/articles", (bool? unread, string? before, NewsStore news) =>
-    before is not null && !Regex.IsMatch(before, "^[a-f0-9]{64}$")
+// Used by the operator inside the collector container; the web serves no /internal routes.
+app.MapGet("/internal/catalog-sha256", (HttpContext http, Catalog catalog) =>
+    IsLoopback(http.Connection.RemoteIpAddress) ? Results.Text(catalog.Sha256) : Results.NotFound());
+var reader = app.MapGroup("").AddEndpointFilter((context, next) =>
+    context.HttpContext.RequestServices.GetRequiredService<HouseholdSession>().Require(context, next));
+reader.MapGet("/api/sources", (NewsStore news) => news.Sources());
+reader.MapGet("/api/articles", (bool? unread, string? before, string? edition, HttpContext http, NewsStore news) =>
+    (before is not null && !IsArticleId(before)) || !EditionName.Valid(edition ?? EditionName.Main)
         ? Results.BadRequest()
-        : Results.Ok(news.List(unread == true, before)));
-app.MapGet("/rss.xml", (HttpContext http, NewsStore news) => Results.Text(
-    RssOutput.Build(news.List(false, null).Items, http.Request.Scheme + "://" + http.Request.Host),
-    "application/rss+xml; charset=utf-8"));
-app.MapPut("/api/articles/{id}/reading", (string id, ReadingChange change, HttpContext http, NewsStore news) =>
+        : Results.Ok(news.List(HouseholdSession.UserId(http), edition ?? EditionName.Main, unread == true, before)));
+reader.MapGet("/rss.xml", (string? edition, HttpContext http, NewsStore news) =>
 {
-    // The nginx front authenticates every public request. A custom header and JSON only
-    // permit the mutation from the intended client; the API grants no cross-origin access.
-    if (http.Request.Headers["X-Noticias-Client"] != "1") return Results.StatusCode(403);
-    if (change.Read is not bool read || !Regex.IsMatch(id, "^[a-f0-9]{64}$")) return Results.BadRequest();
-    return news.SetRead(id, read) ? Results.NoContent() : Results.NotFound();
+    edition ??= EditionName.Main;
+    if (!EditionName.Valid(edition)) return Results.BadRequest();
+    var home = string.IsNullOrWhiteSpace(publicUrl) ? http.Request.Scheme + "://" + http.Request.Host + "/noticias" : publicUrl;
+    return Results.Text(RssOutput.Build(news.List(HouseholdSession.UserId(http), edition, false, null).Items, home, edition),
+        "application/rss+xml; charset=utf-8");
+});
+
+var feedback = reader.MapGroup("/api/articles/{id}").AddEndpointFilter((context, next) =>
+{
+    var http = context.HttpContext;
+    if (http.Request.Headers["X-Noticias-Client"] != "1") return ValueTask.FromResult<object?>(Results.StatusCode(403));
+    return http.Request.RouteValues["id"] is string id && IsArticleId(id)
+        ? next(context) : ValueTask.FromResult<object?>(Results.BadRequest());
+});
+feedback.MapPut("/reading", (string id, ReadingChange change, HttpContext http, NewsStore news) =>
+    change.Read is bool value ? Save(news.SetRead(HouseholdSession.UserId(http), id, value)) : Results.BadRequest());
+feedback.MapPut("/saved", (string id, SavedChange change, HttpContext http, NewsStore news) =>
+    change.Saved is bool value ? Save(news.SetSaved(HouseholdSession.UserId(http), id, value)) : Results.BadRequest());
+feedback.MapPut("/interest", (string id, InterestChange change, HttpContext http, NewsStore news) =>
+    change.Interest is null or "interested" or "not-interested"
+        ? Save(news.SetInterest(HouseholdSession.UserId(http), id, change.Interest)) : Results.BadRequest());
+feedback.MapPut("/note", (string id, NoteChange change, HttpContext http, NewsStore news) =>
+{
+    if (change.Note is { } text && (text.Length > 1000 || text.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t'))))
+        return Results.BadRequest();
+    return Save(news.SetNote(HouseholdSession.UserId(http), id, string.IsNullOrWhiteSpace(change.Note) ? null : change.Note.Trim()));
 });
 
 app.Run();
 return 0;
 
+static bool IsArticleId(string id) => id.Length == 64 && Regex.IsMatch(id, "^[a-f0-9]+$", RegexOptions.CultureInvariant);
+static bool IsLoopback(IPAddress? remote) => remote is not null
+    && IPAddress.IsLoopback(remote.IsIPv4MappedToIPv6 ? remote.MapToIPv4() : remote);
+static IResult Save(ArticleState? state) => state is null ? Results.NotFound() : Results.Ok(state);
+
 record ReadingChange(bool? Read);
+record SavedChange(bool? Saved);
+record InterestChange([property: JsonRequired] string? Interest);
+record NoteChange([property: JsonRequired] string? Note);

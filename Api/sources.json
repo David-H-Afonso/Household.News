@@ -3,5 +3,6 @@
   { "id": "gaming-on-linux", "kind": "rss", "name": "GamingOnLinux", "url": "https://www.gamingonlinux.com/article_rss.php" },
   { "id": "factorio-blog", "kind": "rss", "name": "Factorio · Blog", "url": "https://www.factorio.com/blog/rss" },
   { "id": "steam-400", "kind": "steam", "name": "Portal", "appId": 400 },
-  { "id": "steam-427520", "kind": "steam", "name": "Factorio", "appId": 427520 }
+  { "id": "steam-427520", "kind": "steam", "name": "Factorio", "appId": 427520 },
+  { "id": "europapress-nacional", "kind": "rss", "name": "Europa Press · Nacional", "url": "https://www.europapress.es/rss/rss.aspx?ch=66", "edition": "espana" }
 ]

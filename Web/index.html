@@ -5,35 +5,83 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <title>Noticias · Household</title>
-  <link rel="stylesheet" href="/styles.css">
-  <script src="/reader.js" type="module"></script>
 </head>
 <body>
-  <main class="reader">
-    <header class="masthead">
-      <a class="brand" href="/" aria-label="Noticias de Household">Household<span aria-hidden="true"> / </span> Noticias</a>
-      <time id="edition" class="edition"></time>
-    </header>
-    <section class="intro" aria-labelledby="page-title">
-      <h1 id="page-title">Noticias</h1>
-      <p>Tus publicaciones y juegos, del más reciente al más antiguo.</p>
-    </section>
-    <div class="toolbar">
-      <nav class="filter" aria-label="Estado de lectura">
-        <button id="all" type="button" aria-pressed="true">Todas</button>
-        <button id="unread" type="button" aria-pressed="false">Sin leer</button>
-      </nav>
-      <button id="refresh" class="subtle" type="button">Actualizar lista</button>
-    </div>
-    <p id="status" class="status" role="status">Cargando titulares…</p>
-    <ol id="articles" class="timeline" aria-label="Titulares"></ol>
-    <button id="more" class="more" type="button" hidden>Ver más noticias</button>
-    <details class="sources">
-      <summary>Estado de las fuentes</summary>
-      <p id="sources-status">Pendiente de consulta.</p>
-      <ul id="sources-list"></ul>
-      <a href="/rss.xml">RSS de titulares</a>
-    </details>
+  <main>
+    <h1>Noticias · Household</h1>
+    <p>La edición se abre con tu sesión de Household.</p>
+    <a href="/noticias">Abrir Noticias en Household</a>
   </main>
+
+  <template id="edition-template">
+    <main class="paper" aria-labelledby="masthead-title">
+      <a class="skip-link" href="#titulares">Ir a los titulares</a>
+      <header class="masthead">
+        <div class="masthead-strip">
+          <a class="household" href="/dashboard" aria-label="Volver a Household">
+            <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="3"/><path d="M8 15 16 8l8 7v9h-5v-6h-6v6H8z M21 9v4"/></svg>
+            <span>Household</span>
+          </a>
+          <time id="edition" class="edition-date"></time>
+          <span class="edition-type">Edición personal</span>
+        </div>
+        <div class="masthead-body">
+          <h1 id="masthead-title">La edición<span>.</span></h1>
+          <p>Noticias de tus medios y juegos</p>
+        </div>
+      </header>
+
+      <div class="toolbar">
+        <nav class="filter" aria-label="Ediciones">
+          <button id="news-games" type="button" aria-pressed="true">Juegos y tecnología</button>
+          <button id="news-spain" type="button" aria-pressed="false">Actualidad española</button>
+        </nav>
+        <div class="toolbar-actions">
+          <span id="catalog-count" class="catalog-count"></span>
+          <button id="unread" type="button" aria-pressed="false">Sin leer</button>
+          <button id="refresh" type="button" class="refresh" aria-label="Actualizar lista">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5m-4.1-1A7.5 7.5 0 0 1 17.5 5.5L20 9M4 15l2.5 3.5A7.5 7.5 0 0 0 19 13"/></svg>
+            <span>Actualizar</span>
+          </button>
+        </div>
+      </div>
+
+      <section id="titulares" class="headlines" aria-labelledby="timeline-title" tabindex="-1">
+        <div class="timeline-heading">
+          <h2 id="timeline-title">Últimas noticias</h2>
+          <p id="status" class="status" role="status">Abriendo la edición…</p>
+        </div>
+        <ol id="articles" class="timeline"></ol>
+        <p id="empty" class="empty" hidden></p>
+        <button id="more" class="more" type="button" hidden>Ver más noticias</button>
+      </section>
+
+      <footer class="paper-footer">
+        <details class="sources">
+          <summary>Estado de las fuentes</summary>
+          <p id="sources-status">Pendiente de consulta.</p>
+          <ul id="sources-list"></ul>
+          <button id="rss" type="button" class="text-action">Descargar RSS</button>
+        </details>
+        <a href="/dashboard">Volver a Household</a>
+      </footer>
+    </main>
+
+    <dialog id="notebook" class="notebook" aria-labelledby="notebook-title">
+      <form id="note-form">
+        <p class="notebook-section">Cuaderno de lectura</p>
+        <h2 id="notebook-title">Nota privada</h2>
+        <p id="note-story" class="note-story"></p>
+        <label for="note">Tu nota (opcional)</label>
+        <textarea id="note" rows="5" maxlength="1000" aria-describedby="note-hint" placeholder="¿Por qué quieres volver a esta noticia?"></textarea>
+        <p id="note-hint" class="note-hint">Solo tú puedes verla. Déjala en blanco para quitarla.</p>
+        <p id="note-error" class="note-error" role="alert" hidden></p>
+        <div class="note-actions">
+          <button id="cancel-note" type="button">Cancelar</button>
+          <button id="save-note" type="submit">Guardar nota</button>
+        </div>
+      </form>
+    </dialog>
+  </template>
 </body>
 </html>

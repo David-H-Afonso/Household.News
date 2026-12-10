@@ -6,8 +6,8 @@ A self-hosted newspaper-style reader for RSS and Steam announcements, opened at 
 
 | Container | Role | GHCR image |
 | --- | --- | --- |
-| `household-news-api` | ASP.NET Core 10 API, collector, and persistent SQLite data | `ghcr.io/david-h-afonso/household-news-api:0.2.0` |
-| `household-news-web` | Editorial reader assets and nginx proxy | `ghcr.io/david-h-afonso/household-news-web:0.2.0` |
+| `household-news-api` | ASP.NET Core 10 API, collector, and persistent SQLite data | `ghcr.io/david-h-afonso/household-news-api:0.3.0` |
+| `household-news-web` | Editorial reader assets and nginx proxy | `ghcr.io/david-h-afonso/household-news-web:0.3.0` |
 
 News has its own persistent volume and collector. For reading, Household Front **2.5.0 or later** mounts the reader at `/noticias` and forwards its existing access token on same-origin requests. The News API validates it with Household API `/auth/me`. The collector does not need Household to poll feeds. Keep the two News services on their dedicated network and join the existing `household-net` for the two application links. There is no shared database, JWT signing key, password file or additional login.
 
@@ -15,7 +15,7 @@ News has its own persistent volume and collector. For reading, Household Front *
 
 Merge [`casaos/news.compose.yml`](casaos/news.compose.yml) into the same Compose project as Household. Open **`/noticias` on your Household HTTPS origin**. The optional loopback listener on `6094` is for service checks; in normal operation use Household's proxy. API requests and `/rss.xml` require a Household bearer token. From the reader you can download the RSS without entering credentials again.
 
-**Games and technology** is the default edition. **Spanish current affairs** is a separate tab (`/noticias?edicion=espana`) and feed (`/rss.xml?edition=espana`). Set `"edition": "espana"` on a Spanish current affairs source; older catalogs default to `portada`.
+**Games and technology** is the default edition. **Spanish current affairs** is a separate tab (`/noticias/?edicion=espana`) and feed (`/rss.xml?edition=espana`). Set `"edition": "espana"` on a Spanish current affairs source; older catalogs default to `portada`. Household Front 2.6.0 or later offers a separate home-screen shortcut that opens `/noticias/` directly.
 
 The [`main` workflow](.github/workflows/images.yml) builds and smoke-tests both Linux/amd64 images before publishing them to GHCR. It tags them with the version in `Api/Household.News.csproj` and the commit SHA. GitHub may create the packages with private visibility; in that case, use an authorized registry login to pull them. The workflow does not deploy a host.
 
@@ -23,7 +23,8 @@ The [`main` workflow](.github/workflows/images.yml) builds and smoke-tests both 
 
 - [`Api/sources.json`](Api/sources.json) is a public example catalog. A read-only catalog mount and `News__CatalogPath` can select another supported catalog. Keep source IDs when editing it. To verify the loaded file without a user's token, run `dotnet Household.News.dll catalog-check` **inside the API container**; it prints its SHA-256.
 - To populate an enabled source from a downloaded XML feed, run `dotnet Household.News.dll import-rss <source-id> <file.xml>` inside the API container with the file available there. This inserts new rows without replacing existing articles or claiming a successful online poll.
-- **Refresh list** reloads the stored articles in chronological order. Opening an article marks it as read. You can bookmark any headline or mark it **Interested** or **Not interested**; either vote saves the article without hiding or ranking it. A private note can be added, edited or cleared at any time. Only available publisher images and logos are displayed; Steam uses the official game cover when the announcement has no image.
+- **Refresh headlines** asks the collector to check eligible RSS feeds for this edition, then reloads the list. It respects feed backoff and does not speed up Steam requests. Headline cards keep a consistent size and chronological order. Nintenderos uses publisher page artwork when its RSS has no cover; Steam falls back to the official game art if the announcement has no image.
+- Opening a headline marks it as read and records the first and last opening for that account. Marking it unread preserves those dates. Interested and Not interested save the article and the last change date without hiding or ranking it. Notes are private and editable. `/data/news.db` stores articles and personal state. Use the SQLite online backup API to include changes committed in WAL, verify with `PRAGMA integrity_check` and encrypt the resulting snapshot.
 - Set `NEWS_PUBLIC_URL` to the canonical Household HTTPS URL ending in `/noticias` for RSS. `NEWS_HOUSEHOLD_SESSION_URL` selects the trusted `/auth/me` endpoint; the default points to Household API on the shared Docker network. `NEWS_COLLECT=false` disables provider requests for isolated tests. `NEWS_API_IMAGE` and `NEWS_WEB_IMAGE` can pin verified digests.
 
 ```bash

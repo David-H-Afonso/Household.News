@@ -57,7 +57,8 @@ builder.Services.AddHttpClient<HouseholdSession>(client =>
     UseProxy = false,
     PooledConnectionLifetime = TimeSpan.FromMinutes(2),
 });
-builder.Services.AddHostedService<Collector>();
+builder.Services.AddSingleton<Collector>();
+builder.Services.AddHostedService(services => services.GetRequiredService<Collector>());
 
 var app = builder.Build();
 SQLitePCL.Batteries_V2.Init();
@@ -83,6 +84,15 @@ app.MapGet("/internal/catalog-sha256", (HttpContext http, Catalog catalog) =>
 var reader = app.MapGroup("").AddEndpointFilter((context, next) =>
     context.HttpContext.RequestServices.GetRequiredService<HouseholdSession>().Require(context, next));
 reader.MapGet("/api/sources", (NewsStore news) => news.Sources());
+reader.MapPut("/api/refresh", (string? edition, HttpContext http, Collector collector) =>
+{
+    if (http.Request.Headers["X-Noticias-Client"] != "1") return Results.StatusCode(403);
+    edition ??= EditionName.Main;
+    if (!EditionName.Valid(edition)) return Results.BadRequest();
+    var sources = collector.RequestRefresh(edition);
+    var queued = sources.Count > 0;
+    return Results.Json(new { queued, sources }, statusCode: queued ? 202 : 200);
+});
 reader.MapGet("/api/articles", (bool? unread, string? before, string? edition, HttpContext http, NewsStore news) =>
     (before is not null && !IsArticleId(before)) || !EditionName.Valid(edition ?? EditionName.Main)
         ? Results.BadRequest()
@@ -105,6 +115,8 @@ var feedback = reader.MapGroup("/api/articles/{id}").AddEndpointFilter((context,
 });
 feedback.MapPut("/reading", (string id, ReadingChange change, HttpContext http, NewsStore news) =>
     change.Read is bool value ? Save(news.SetRead(HouseholdSession.UserId(http), id, value)) : Results.BadRequest());
+feedback.MapPut("/opened", (string id, HttpContext http, NewsStore news) =>
+    Save(news.RecordOpen(HouseholdSession.UserId(http), id)));
 feedback.MapPut("/saved", (string id, SavedChange change, HttpContext http, NewsStore news) =>
     change.Saved is bool value ? Save(news.SetSaved(HouseholdSession.UserId(http), id, value)) : Results.BadRequest());
 feedback.MapPut("/interest", (string id, InterestChange change, HttpContext http, NewsStore news) =>

@@ -1,6 +1,6 @@
 services:
   household-news-api:
-    image: ${NEWS_API_IMAGE:-ghcr.io/david-h-afonso/household-news-api:0.2.0}
+    image: ${NEWS_API_IMAGE:-ghcr.io/david-h-afonso/household-news-api:0.3.0}
     restart: unless-stopped
     environment:
       News__Collect: ${NEWS_COLLECT:-true}
@@ -14,7 +14,7 @@ services:
       - household-news
       - household-net
   household-news-web:
-    image: ${NEWS_WEB_IMAGE:-ghcr.io/david-h-afonso/household-news-web:0.2.0}
+    image: ${NEWS_WEB_IMAGE:-ghcr.io/david-h-afonso/household-news-web:0.3.0}
     restart: unless-stopped
     environment:
       OPENAI_API_KEY: ""

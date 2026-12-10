@@ -26,6 +26,7 @@ const symbols = {
   read: 'M4 12.5 9 17l11-11',
   unread: 'M5 5.5h14v13H5z M5 7l7 6 7-6',
   arrow: 'M7 17 17 7 M8 7h9v9',
+  copy: 'M8 9h11v11H8z M5 16H4V4h12v2',
   paper: 'M7 4h12v16H7z M7 8H4v10a2 2 0 0 0 2 2h1 M10 8h6 M10 12h6 M10 16h4',
 };
 
@@ -86,6 +87,19 @@ function picture(url, fallback, eager) {
   fallback.append(image);
 }
 
+function wait(milliseconds, signal) {
+  return new Promise(resolve => {
+    if (signal.aborted) return resolve();
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, milliseconds);
+    signal.addEventListener('abort', finish, { once: true });
+  });
+}
+
 function artwork(item, eager) {
   const steam = item.kind === 'steam' && /^steam-\d+$/.test(item.sourceId) ? item.sourceId.slice(6) : null;
   const url = address(item.imageUrl, true) ?? (steam && `https://shared.steamstatic.com/store_item_assets/steam/apps/${steam}/header.jpg`);
@@ -104,7 +118,7 @@ function moment(value) {
   return time;
 }
 
-export async function mountReader(host, { request }) {
+export async function mountReader(host, { request, install, standalone = false }) {
   const response = await fetch(new URL('./index.html', import.meta.url), { redirect: 'error' });
   if (!response.ok) throw new Error('No se pudo cargar la edición.');
   const documentTemplate = new DOMParser().parseFromString(await response.text(), 'text/html');
@@ -133,28 +147,50 @@ export async function mountReader(host, { request }) {
   const unreadButton = select('unread');
   const more = select('more');
   const refresh = select('refresh');
+  const refreshLabel = select('refresh-label');
+  const refreshInfo = select('refresh-info');
   const rss = select('rss');
   const notebook = select('notebook');
   const noteText = select('note');
   const noteSave = select('save-note');
   const noteError = select('note-error');
+  const installButton = select('install-news');
+  const installHelp = select('install-help');
   let runningList;
+  let runningRefresh;
   let cursor;
   let unread = false;
   let edition = new URLSearchParams(location.search).get('edicion') === 'espana' ? 'espana' : 'portada';
   let sources = [];
   let editing;
+  let loadingList = false;
 
   const now = new Date();
   select('edition').dateTime = now.toISOString();
   select('edition').textContent = mastheadDate.format(now);
 
+  if (installButton && install) {
+    installButton.hidden = false;
+    installButton.addEventListener('click', async () => {
+      const result = await install();
+      if (result === 'accepted') installButton.hidden = true;
+      installHelp.hidden = result !== 'manual' || !installHelp.hidden;
+      installButton.setAttribute('aria-expanded', String(!installHelp.hidden));
+    });
+  }
+
   function showCount() {
     const count = articles.childElementCount;
     empty.hidden = count > 0;
     empty.textContent = unread ? 'Estás al día con estos titulares.' : 'Las fuentes aún no han publicado titulares.';
-    status.textContent = count ? `${count} ${count === 1 ? 'titular' : 'titulares'} · del más reciente al más antiguo` : '';
     more.hidden = !cursor;
+  }
+
+  function controlsReady() {
+    refresh.disabled = loadingList || Boolean(runningRefresh);
+    more.disabled = loadingList;
+    refresh.setAttribute('aria-busy', String(Boolean(runningRefresh)));
+    refreshLabel.textContent = runningRefresh ? 'Consultando RSS…' : 'Actualizar titulares';
   }
 
   function openNote(item, anchor, update) {
@@ -226,7 +262,7 @@ export async function mountReader(host, { request }) {
       controls.setAttribute('aria-busy', 'true');
       try {
         const state = await request(`/api/articles/${encodeURIComponent(item.id)}/${kind}`, {
-          method: 'PUT', body, signal: lifetime.signal,
+          method: 'PUT', body, signal: lifetime.signal, keepalive: kind === 'opened',
         });
         Object.assign(item, state);
         renderState();
@@ -252,9 +288,26 @@ export async function mountReader(host, { request }) {
       headline.target = '_blank';
       headline.rel = 'noopener noreferrer';
       headline.append(glyph('arrow'));
-      headline.addEventListener('click', () => {
-        if (item.readAt == null) void update('reading', { read: true }, 'Noticia leída.');
-      });
+      const recordOpen = () => void update('opened', undefined, 'Noticia leída.');
+      headline.addEventListener('click', recordOpen);
+      headline.addEventListener('auxclick', event => { if (event.button === 1) recordOpen(); });
+      if (standalone && navigator.clipboard?.writeText) {
+        const copy = action('Copiar enlace para otro navegador', 'copy', 'utility-button');
+        copy.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(href);
+            copy.replaceChildren(glyph('read'));
+            labelButton(copy, 'Enlace copiado');
+            status.textContent = 'Enlace copiado. Pégalo en el navegador que prefieras.';
+            await wait(1800, lifetime.signal);
+            copy.replaceChildren(glyph('copy'));
+            labelButton(copy, 'Copiar enlace para otro navegador');
+          } catch {
+            status.textContent = 'No se pudo copiar. Mantén pulsado el titular para copiar el enlace.';
+          }
+        });
+        tools.append(copy);
+      }
     }
     interested.addEventListener('click', () => {
       const interest = item.interest === 'interested' ? null : 'interested';
@@ -279,29 +332,32 @@ export async function mountReader(host, { request }) {
     return row;
   }
 
-  async function load(append = false) {
+  async function load(append = false, manual = false) {
     runningList?.abort();
     const task = new AbortController();
     runningList = task;
     const signal = AbortSignal.any([lifetime.signal, task.signal]);
     const query = new URLSearchParams({ edition, unread: String(unread) });
     if (append && cursor) query.set('before', cursor);
-    refresh.disabled = true;
-    more.disabled = true;
-    status.textContent = append ? 'Cargando más titulares…' : 'Actualizando la edición…';
+    loadingList = true;
+    controlsReady();
+    if (!manual) status.textContent = append ? 'Cargando más titulares…' : 'Cargando titulares…';
     try {
       const page = await request(`/api/articles?${query}`, { signal });
-      if (signal.aborted) return;
+      if (signal.aborted) return false;
       if (!append) articles.replaceChildren();
-      articles.append(...page.items.map((item, index) => story(item, !append && index === 0)));
+      articles.append(...page.items.map((item, index) => story(item, !append && index < 4)));
       cursor = page.next;
       showCount();
+      if (!manual) status.textContent = '';
+      return true;
     } catch {
-      if (!signal.aborted) status.textContent = 'No se pudo cargar la edición. Pulsa Actualizar para reintentar.';
+      if (!signal.aborted) status.textContent = 'No se pudo cargar la edición. Pulsa Actualizar titulares para reintentar.';
+      return false;
     } finally {
       if (runningList === task) {
-        refresh.disabled = false;
-        more.disabled = false;
+        loadingList = false;
+        controlsReady();
       }
     }
   }
@@ -314,6 +370,10 @@ export async function mountReader(host, { request }) {
     const rssCount = section.filter(source => source.kind === 'rss').length;
     const steamCount = section.length - rssCount;
     select('catalog-count').textContent = !sources.length ? '' : steamCount ? `${rssCount} RSS · ${steamCount} juegos` : `${rssCount} RSS`;
+    const lastCheck = Math.max(0, ...section.filter(source => source.kind === 'rss').map(source => source.checkedAt ?? 0));
+    const outside = section.filter(source => source.kind === 'rss' && source.error).length;
+    const lastTime = lastCheck ? `Última consulta RSS: ${timeFormat.format(new Date(lastCheck * 1000))}` : 'Consulta los RSS de esta edición';
+    refreshInfo.textContent = lastTime + (outside ? ` · ${outside} ${outside === 1 ? 'fuente sin actualizar' : 'fuentes sin actualizar'}` : '');
     if (sources.length) {
       select('sources-status').textContent = `${section.length} fuentes en esta edición. El Beelink las consulta en segundo plano.`;
       select('sources-list').replaceChildren(...section.map(source => node('li', '', `${source.name} · ${source.error
@@ -321,12 +381,51 @@ export async function mountReader(host, { request }) {
     }
   }
 
-  async function loadSources() {
+  async function loadSources(signal = lifetime.signal) {
     try {
-      sources = await request('/api/sources', { signal: lifetime.signal });
+      const next = await request('/api/sources', { signal });
+      if (signal.aborted) return [];
+      sources = next;
       showEdition();
+      return next;
     } catch {
-      if (!lifetime.signal.aborted) select('sources-status').textContent = 'No se pudo consultar el estado de las fuentes.';
+      if (!signal.aborted) select('sources-status').textContent = 'No se pudo consultar el estado de las fuentes.';
+      return [];
+    }
+  }
+
+  async function refreshEdition() {
+    if (runningRefresh) return;
+    const task = new AbortController();
+    runningRefresh = task;
+    const signal = AbortSignal.any([lifetime.signal, task.signal]);
+    const selected = edition;
+    controlsReady();
+    status.textContent = 'Consultando los RSS de esta edición…';
+    try {
+      const previous = new Map((await loadSources(signal)).map(source => [source.id, source.checkedAt]));
+      const result = await request(`/api/refresh?edition=${selected}`, { method: 'PUT', signal });
+      let pending = result.sources ?? [];
+      const until = Date.now() + 20000;
+      while (pending.length && Date.now() < until && !signal.aborted) {
+        await wait(1800, signal);
+        if (signal.aborted) return;
+        const current = new Map((await loadSources(signal)).map(source => [source.id, source.checkedAt]));
+        pending = pending.filter(id => !current.has(id) || current.get(id) === previous.get(id));
+      }
+      if (signal.aborted || !await load(false, true) || signal.aborted) return;
+      status.textContent = pending.length ? 'Consulta en curso; ya ves los titulares disponibles.'
+        : result.queued ? 'Consulta terminada. Se recargó la lista.' : 'Lista recargada. Ninguna fuente estaba lista para otra consulta.';
+    } catch {
+      if (!signal.aborted) {
+        await load(false, true);
+        if (!signal.aborted) status.textContent = 'No se pudo solicitar la consulta RSS. Se muestran los últimos titulares disponibles.';
+      }
+    } finally {
+      if (runningRefresh === task) {
+        runningRefresh = null;
+        controlsReady();
+      }
     }
   }
 
@@ -340,6 +439,8 @@ export async function mountReader(host, { request }) {
 
   function selectEdition(next) {
     if (edition === next) return;
+    runningRefresh?.abort();
+    runningRefresh = null;
     edition = next;
     const url = new URL(location.href);
     if (edition === 'espana') url.searchParams.set('edicion', edition);
@@ -395,7 +496,7 @@ export async function mountReader(host, { request }) {
     unreadButton.setAttribute('aria-pressed', String(unread));
     reloadEdition();
   });
-  refresh.addEventListener('click', () => { void load(); void loadSources(); });
+  refresh.addEventListener('click', () => { void refreshEdition(); });
   more.addEventListener('click', () => { void load(true); });
   showEdition();
   void load();

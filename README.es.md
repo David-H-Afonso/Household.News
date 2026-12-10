@@ -6,8 +6,8 @@ Lector autoalojado de RSS y anuncios de Steam con formato de periódico. Se abre
 
 | Contenedor | Función | Imagen de GHCR |
 | --- | --- | --- |
-| `household-news-api` | API ASP.NET Core 10, recolector y datos persistentes en SQLite | `ghcr.io/david-h-afonso/household-news-api:0.2.0` |
-| `household-news-web` | Recursos del lector editorial y proxy nginx | `ghcr.io/david-h-afonso/household-news-web:0.2.0` |
+| `household-news-api` | API ASP.NET Core 10, recolector y datos persistentes en SQLite | `ghcr.io/david-h-afonso/household-news-api:0.3.0` |
+| `household-news-web` | Recursos del lector editorial y proxy nginx | `ghcr.io/david-h-afonso/household-news-web:0.3.0` |
 
 El recolector y el volumen de Noticias son propios. **Household Front 2.5.0 o posterior** abre `/noticias` y usa el token de la sesión en peticiones al mismo dominio; la API de Noticias lo verifica con `/auth/me` de Household. La recolección sigue funcionando sin Household. Se usa una red propia para Noticias y `household-net` para comunicar ambas aplicaciones. No se comparte la base de Household ni su clave de firma, y no hay un segundo login.
 
@@ -15,7 +15,7 @@ El recolector y el volumen de Noticias son propios. **Household Front 2.5.0 o po
 
 Añade [`casaos/news.compose.yml`](casaos/news.compose.yml) al proyecto Compose de Household. Abre **`/noticias` en el mismo dominio HTTPS de Household**. El puerto local `6094` se usa para comprobar el servicio. La API y `/rss.xml` requieren el token de Household; el lector permite descargar el RSS con la sesión abierta.
 
-**Juegos y tecnología** es la edición principal. **Actualidad española** tiene su propia pestaña (`/noticias?edicion=espana`) y feed (`/rss.xml?edition=espana`). Para asignar una fuente a Actualidad añade `"edition": "espana"`; los catálogos anteriores se conservan en `portada`.
+**Juegos y tecnología** es la edición principal. **Actualidad española** tiene su propia pestaña (`/noticias/?edicion=espana`) y feed (`/rss.xml?edition=espana`). Para asignar una fuente a Actualidad añade `"edition": "espana"`; los catálogos anteriores se conservan en `portada`. Con Household Front 2.6.0 o posterior, **Añadir a inicio** instala o ayuda a crear un icono que abre `/noticias/` directamente.
 
 El [workflow de `main`](.github/workflows/images.yml) construye y comprueba las dos imágenes Linux/amd64 antes de publicarlas en GHCR. Crea una etiqueta de versión a partir de `Api/Household.News.csproj` y otra con el SHA del commit. GitHub puede crear los paquetes como privados: en ese caso, usa una sesión autorizada en el registro para descargarlos. El workflow no despliega ningún servidor.
 
@@ -23,7 +23,8 @@ El [workflow de `main`](.github/workflows/images.yml) construye y comprueba las 
 
 - [`Api/sources.json`](Api/sources.json) es un catálogo de ejemplo. Para cambiarlo, monta otro archivo de solo lectura y define `News__CatalogPath`. Conserva los IDs de las fuentes. `dotnet Household.News.dll catalog-check` imprime el SHA-256 que está cargado si se ejecuta **dentro del contenedor de la API**.
 - Para cargar un RSS descargado, usa `dotnet Household.News.dll import-rss <id-de-fuente> <archivo.xml>` dentro del contenedor de la API, con la fuente activa y el archivo disponible. Inserta las entradas nuevas sin reemplazar artículos existentes ni registrar una consulta en línea como correcta.
-- **Actualizar** vuelve a cargar los titulares por fecha. Abrir uno lo marca como leído. Puedes guardarlo o pulsar **Me interesa** o **No me interesa**: ambas valoraciones guardan el artículo sin ocultarlo ni cambiar su orden. La nota privada es opcional, editable y se puede borrar. El lector muestra imágenes y logos disponibles del proveedor; Steam usa la portada oficial del juego si el anuncio no tiene imagen.
+- **Actualizar titulares** consulta los RSS disponibles de la pestaña y recarga la lista. Respeta las pausas por error o limitación y no acelera las consultas de Steam. Las tarjetas tienen el mismo tamaño y el orden sigue siendo por fecha. Nintenderos usa la portada declarada en la página cuando el RSS no trae una imagen propia; Steam usa la portada del juego si el anuncio no tiene imagen.
+- Abrir un titular en el lector lo marca como leído y guarda la primera y última apertura por cuenta. Marcarlo como no leído no borra esas fechas. **Me interesa** y **No me interesa** guardan el artículo y la fecha de cambio; no lo ocultan ni reordenan la lista. La nota privada es opcional y editable. La base `/data/news.db` contiene artículos y preferencias; usa la API de copia en línea de SQLite para incluir cambios confirmados en WAL. Comprueba la copia con `PRAGMA integrity_check` y guárdala cifrada.
 - `NEWS_PUBLIC_URL` es la URL HTTPS de Household acabada en `/noticias`, usada en el RSS. `NEWS_HOUSEHOLD_SESSION_URL` define el `/auth/me` de confianza; el valor por defecto apunta a la API de Household por la red de Docker. `NEWS_COLLECT=false` desactiva consultas en pruebas. `NEWS_API_IMAGE` y `NEWS_WEB_IMAGE` permiten fijar digests.
 
 ```bash

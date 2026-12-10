@@ -15,7 +15,7 @@ public sealed class SourceLimited(long waitSeconds) : Exception("La fuente ha li
     public long WaitSeconds { get; } = waitSeconds;
 }
 
-public sealed class FeedReader(HttpClient http)
+public sealed class FeedReader(HttpClient http, NewsStore store)
 {
     internal const int MaxBytes = 2 * 1024 * 1024;
     private static readonly XNamespace Media = "http://search.yahoo.com/mrss/";
@@ -35,6 +35,7 @@ public sealed class FeedReader(HttpClient http)
     private static readonly Regex HtmlImage = new("<img\\b[^>]*?\\s(?:src|data-src)\\s*=\\s*(?:\"([^\"]+)\"|'([^']+)')",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static readonly Regex SteamImage = new(@"\[img\]([^\[]+)\[/img\]", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
+    private readonly NintenderosImages _nintenderos = new(http);
 
     public async Task<FeedResult> Read(NewsSource source, PollState previous, CancellationToken token)
     {
@@ -70,7 +71,43 @@ public sealed class FeedReader(HttpClient http)
         }
         buffer.Position = 0;
         var items = source.Kind == "steam" ? ReadSteam(buffer, source) : ReadXml(buffer, source);
+        if (source.Id == NintenderosImages.SourceId && source.Kind == "rss")
+            items = await AddNintendoCovers(items, cancellationToken: token);
         return new FeedResult(items, response.Headers.ETag?.ToString(), response.Content.Headers.LastModified?.ToString("R"));
+    }
+
+    internal Task<string?> NintendoCover(string address, CancellationToken token) => _nintenderos.Cover(address, token);
+
+    private async Task<IReadOnlyList<Article>> AddNintendoCovers(IReadOnlyList<Article> items, CancellationToken cancellationToken)
+    {
+        var covers = store.NintendoCovers();
+        var result = items.Select(item => covers.TryGetValue(item.Id, out var cover) ? item with { ImageUrl = cover } : item).ToArray();
+        // Only look up the newest missing covers. Keep the RSS thumbnail if the publisher page does not answer.
+        var missing = result.Where(item => !NintenderosImages.IsCover(item.ImageUrl)).Take(12).ToArray();
+        var newCovers = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(8));
+        try
+        {
+            await Parallel.ForEachAsync(missing, new ParallelOptions { CancellationToken = budget.Token, MaxDegreeOfParallelism = 2 },
+                async (item, stop) =>
+                {
+                    if (await NintendoCover(item.Url, stop) is string cover)
+                        newCovers[item.Id] = cover;
+                });
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
+        return result.Select(item => newCovers.TryGetValue(item.Id, out var cover) ? item with { ImageUrl = cover } : item).ToArray();
+    }
+
+    internal async Task FillNintendoArchive(CancellationToken token)
+    {
+        var missing = store.NintendoCoverCandidates();
+        await Parallel.ForEachAsync(missing, new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = 2 },
+            async (item, stop) =>
+            {
+                if (await NintendoCover(item.Url, stop) is string cover) store.SetNintendoCover(item.Id, cover);
+            });
     }
 
     internal static IReadOnlyList<Article> ReadXml(Stream stream, NewsSource source)
@@ -162,7 +199,7 @@ public sealed class FeedReader(HttpClient http)
         return null;
     }
 
-    private static string? SafeImage(string? raw, Uri? baseUri, HashSet<string> hosts)
+    internal static string? SafeImage(string? raw, Uri? baseUri, HashSet<string> hosts)
     {
         var value = WebUtility.HtmlDecode(raw)?.Trim();
         if (value is not { Length: > 0 and <= 2048 }) return null;

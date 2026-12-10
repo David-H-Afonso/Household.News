@@ -68,11 +68,15 @@ jobs:
           url=http://127.0.0.1:6094
           curl -fsS "$url/" | grep -F '<template id="edition-template">'
           test "$(curl -sS -o /dev/null -w '%{http_code}' "$url/api/sources")" = 401
+          test "$(curl -sS -X PUT -o /dev/null -w '%{http_code}' "$url/api/refresh")" = 401
+          test "$(curl -sS -X PUT -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer news-smoke-reader' "$url/api/refresh")" = 403
+          curl -fsS -X PUT -H 'Authorization: Bearer news-smoke-reader' -H 'X-Noticias-Client: 1' "$url/api/refresh?edition=espana" | python3 -c 'import json,sys; assert json.load(sys.stdin) == {"queued": False, "sources": []}'
           test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer invalid-smoke-token' "$url/rss.xml")" = 401
           test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer news-smoke-password-change' "$url/api/articles")" = 403
           curl -fsS -H 'Authorization: Bearer news-smoke-reader' "$url/api/sources" | python3 -c 'import json,sys; from collections import Counter; assert Counter(row["edition"] for row in json.load(sys.stdin)) == {"portada": 5, "espana": 1}'
           curl -fsS -H 'Authorization: Bearer news-smoke-reader' "$url/rss.xml" | python3 -c 'import sys,xml.etree.ElementTree as ET; assert ET.parse(sys.stdin).getroot().tag == "rss"'
           curl -fsS -H 'Authorization: Bearer news-smoke-reader' "$url/rss.xml?edition=espana" | python3 -c 'import sys,xml.etree.ElementTree as ET; assert "española" in ET.parse(sys.stdin).findtext("./channel/title")'
+          bash tests/reader-regressions.sh
 
       - name: Remove isolated smoke resources
         if: ${{ always() && env.SMOKE_PROJECT != '' }}

@@ -32,10 +32,10 @@ Household validates its own bearer token (`GET /auth/me`). News uses only the ve
 
 ## Password Reset, Rate Limiting, CORS and Headers
 
-Password changes, refresh and login limits are enforced by the existing Household API. No new News login, external callback, blind media proxy or browser cookies. Writes require bearer authentication, a JSON body and `X-Noticias-Client: 1`; News sends no CORS allowances. Responses use `no-store`; `Web/nginx.conf` sets CSP, `nosniff` and no referrer. The primary document served by Household also uses its normal CSP. News does not add an independent account rate limiter.
+Password changes, session renewal and login limits are enforced by Household. News mutations require a bearer token and `X-Noticias-Client: 1`; preferences have bounded JSON bodies, while the open and refresh operations have no body. Manual RSS checks share the collector, use a bounded queue, and honor its per-provider minimum interval and error backoff. Nintenderos cover enrichment uses bounded HTML reads, no redirect following, and only URLs and artwork on the publisher's HTTPS host. News sends no CORS allowances and no account responses are saved by the installable app for offline use.
 
 ## Tests, CI and Manual Checks
 
 `dotnet build Api/Household.News.csproj -c Release`, `node --check Web/reader.js` and `actionlint` pass. The container smoke test uses a synthetic verifier to check proxy flow and rejection codes. A separate local run used the real Household API, two disposable accounts, the actual News API and browser, and a migrated database. The nginx path, bearer forwarding and missing internal route were also checked in disposable containers on the Beelink. No active scanner or scheduled workflow was added.
 
-After deploying images, verify the canonical HTTPS route, that the former hostname redirects without a Basic challenge, and account-scoped reading from the intended device. Confirm the live provider status separately from article counts imported from snapshots.
+After deploying images, verify the canonical HTTPS route, browser installation, the former hostname redirect, and account-scoped reading on the intended device. Confirm provider status separately from article counts imported from snapshots. Online backup, integrity verification and encryption belong to the host's backup workflow, outside the web API.

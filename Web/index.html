@@ -23,13 +23,18 @@
             <span>Household</span>
           </a>
           <time id="edition" class="edition-date"></time>
-          <span class="edition-type">Edición personal</span>
+          <button id="install-news" class="install-news" type="button" aria-expanded="false" aria-controls="install-help" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg>
+            Añadir a inicio
+          </button>
         </div>
         <div class="masthead-body">
           <h1 id="masthead-title">La edición<span>.</span></h1>
-          <p>Noticias de tus medios y juegos</p>
+          <p id="catalog-count" class="catalog-count"></p>
         </div>
       </header>
+
+      <p id="install-help" class="install-help" hidden>Abre el menú del navegador y elige <strong>Instalar aplicación</strong> o <strong>Añadir a la pantalla de inicio</strong>. <a href="/noticias/">Abrir el enlace directo de Noticias</a>.</p>
 
       <div class="toolbar">
         <nav class="filter" aria-label="Ediciones">
@@ -37,11 +42,10 @@
           <button id="news-spain" type="button" aria-pressed="false">Actualidad española</button>
         </nav>
         <div class="toolbar-actions">
-          <span id="catalog-count" class="catalog-count"></span>
           <button id="unread" type="button" aria-pressed="false">Sin leer</button>
-          <button id="refresh" type="button" class="refresh" aria-label="Actualizar lista">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5m-4.1-1A7.5 7.5 0 0 1 17.5 5.5L20 9M4 15l2.5 3.5A7.5 7.5 0 0 0 19 13"/></svg>
-            <span>Actualizar</span>
+          <button id="refresh" type="button" class="refresh" aria-describedby="refresh-info">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 8.5A8 8 0 0 0 5 7L3.5 10m0 0V5m0 5h5M4.5 15.5A8 8 0 0 0 19 17l1.5-3m0 0v5m0-5h-5"/></svg>
+            <span id="refresh-label">Actualizar titulares</span>
           </button>
         </div>
       </div>
@@ -49,8 +53,9 @@
       <section id="titulares" class="headlines" aria-labelledby="timeline-title" tabindex="-1">
         <div class="timeline-heading">
           <h2 id="timeline-title">Últimas noticias</h2>
-          <p id="status" class="status" role="status">Abriendo la edición…</p>
+          <p id="refresh-info" class="refresh-info"></p>
         </div>
+        <p id="status" class="status" role="status" aria-atomic="true"></p>
         <ol id="articles" class="timeline"></ol>
         <p id="empty" class="empty" hidden></p>
         <button id="more" class="more" type="button" hidden>Ver más noticias</button>

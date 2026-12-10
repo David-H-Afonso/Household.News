@@ -6,7 +6,8 @@ public sealed record Article(string Id, string SourceId, string Source, string K
     long? PublishedAt, string? ImageUrl = null, long? ReadAt = null, long? SavedAt = null,
     string? Interest = null, string? Note = null);
 public sealed record ArticlePage(IReadOnlyList<Article> Items, string? Next);
-public sealed record ArticleState(long? ReadAt, long? SavedAt, string? Interest, string? Note);
+public sealed record ArticleState(long? ReadAt, long? SavedAt, string? Interest, string? Note,
+    long? FirstOpenedAt = null, long? LastOpenedAt = null, long? InterestUpdatedAt = null);
 public sealed record FeedStatus(string Id, string Name, string Kind, string Edition, long? CheckedAt, long? LastSuccessAt, string? Error);
 public sealed record PollState(long NextAt, long? CheckedAt, long? LastSuccessAt, string? ETag, string? LastModified, bool RateLimited = false);
 
@@ -42,7 +43,8 @@ public sealed class NewsStore(string path)
             CREATE TABLE IF NOT EXISTS article_state (
                 user_id TEXT NOT NULL, article_id TEXT NOT NULL REFERENCES articles(id),
                 read_at INTEGER, saved_at INTEGER, interest TEXT CHECK (interest IN ('interested', 'not-interested')),
-                note TEXT, PRIMARY KEY (user_id, article_id)
+                note TEXT, first_opened_at INTEGER, last_opened_at INTEGER, interest_updated_at INTEGER,
+                PRIMARY KEY (user_id, article_id)
             );
             CREATE TABLE IF NOT EXISTS news_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             """;
@@ -62,6 +64,16 @@ public sealed class NewsStore(string path)
         if ((long)schema.ExecuteScalar()! == 0)
         {
             schema.CommandText = "ALTER TABLE sources ADD COLUMN edition TEXT NOT NULL DEFAULT 'portada'";
+            schema.ExecuteNonQuery();
+        }
+        schema.CommandText = "SELECT count(*) FROM pragma_table_info('article_state') WHERE name='first_opened_at'";
+        if ((long)schema.ExecuteScalar()! == 0)
+        {
+            schema.CommandText = """
+                ALTER TABLE article_state ADD COLUMN first_opened_at INTEGER;
+                ALTER TABLE article_state ADD COLUMN last_opened_at INTEGER;
+                ALTER TABLE article_state ADD COLUMN interest_updated_at INTEGER;
+                """;
             schema.ExecuteNonQuery();
         }
 
@@ -137,6 +149,49 @@ public sealed class NewsStore(string path)
             result.Add(new FeedStatus(rows.GetString(0), rows.GetString(1), rows.GetString(2), rows.GetString(3),
                 Number(rows, 4), Number(rows, 5), Text(rows, 6)));
         return result;
+    }
+
+    internal IReadOnlyDictionary<string, string> NintendoCovers()
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT id,image_url FROM articles WHERE source_id=$source AND image_url IS NOT NULL";
+        cmd.Parameters.AddWithValue("$source", NintenderosImages.SourceId);
+        using var rows = cmd.ExecuteReader();
+        var result = new Dictionary<string, string>();
+        while (rows.Read())
+        {
+            var image = rows.GetString(1);
+            if (NintenderosImages.IsCover(image)) result.Add(rows.GetString(0), image);
+        }
+        return result;
+    }
+
+    internal IReadOnlyList<(string Id, string Url)> NintendoCoverCandidates()
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            SELECT id,url,image_url FROM articles WHERE source_id=$source ORDER BY published_at DESC LIMIT 30
+            """;
+        cmd.Parameters.AddWithValue("$source", NintenderosImages.SourceId);
+        using var rows = cmd.ExecuteReader();
+        var result = new List<(string, string)>();
+        while (rows.Read())
+            if (!NintenderosImages.IsCover(Text(rows, 2))) result.Add((rows.GetString(0), rows.GetString(1)));
+        return result;
+    }
+
+    internal void SetNintendoCover(string article, string image)
+    {
+        if (!NintenderosImages.IsCover(image)) return;
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "UPDATE articles SET image_url=$image WHERE id=$id AND source_id=$source";
+        cmd.Parameters.AddWithValue("$id", article);
+        cmd.Parameters.AddWithValue("$source", NintenderosImages.SourceId);
+        cmd.Parameters.AddWithValue("$image", image);
+        cmd.ExecuteNonQuery();
     }
 
     public void Finish(string source, IReadOnlyList<Article> items, PollState poll, string? error)
@@ -236,6 +291,7 @@ public sealed class NewsStore(string path)
     }
 
     public ArticleState? SetRead(Guid user, string id, bool read) => WriteState(user, id, "reading", read: read);
+    public ArticleState? RecordOpen(Guid user, string id) => WriteState(user, id, "opening", read: true);
     public ArticleState? SetSaved(Guid user, string id, bool saved) => WriteState(user, id, "saved", saved: saved);
     public ArticleState? SetInterest(Guid user, string id, string? interest) => WriteState(user, id, "interest", interest: interest);
     public ArticleState? SetNote(Guid user, string id, string? note) => WriteState(user, id, "note", note: note);
@@ -246,16 +302,20 @@ public sealed class NewsStore(string path)
         using var db = Open();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
-            INSERT INTO article_state(user_id,article_id,read_at,saved_at,interest,note)
-            SELECT $user,a.id,$read,$saved,$interest,$note FROM articles a WHERE a.id=$id
+            INSERT INTO article_state(user_id,article_id,read_at,saved_at,interest,note,first_opened_at,last_opened_at,interest_updated_at)
+            SELECT $user,a.id,$read,$saved,$interest,$note,$opened,$opened,$interestAt FROM articles a WHERE a.id=$id
             ON CONFLICT(user_id,article_id) DO UPDATE SET
-                read_at=CASE WHEN $field<>'reading' THEN article_state.read_at
+                read_at=CASE WHEN $field NOT IN ('reading','opening') THEN article_state.read_at
                     WHEN excluded.read_at IS NULL THEN NULL ELSE COALESCE(article_state.read_at,excluded.read_at) END,
                 saved_at=CASE WHEN $field='saved' AND excluded.saved_at IS NULL THEN NULL
                     ELSE COALESCE(article_state.saved_at,excluded.saved_at) END,
                 interest=CASE WHEN $field='interest' THEN excluded.interest ELSE article_state.interest END,
-                note=CASE WHEN $field='note' THEN excluded.note ELSE article_state.note END
-            RETURNING read_at,saved_at,interest,note
+                note=CASE WHEN $field='note' THEN excluded.note ELSE article_state.note END,
+                first_opened_at=COALESCE(article_state.first_opened_at,excluded.first_opened_at),
+                last_opened_at=COALESCE(excluded.last_opened_at,article_state.last_opened_at),
+                interest_updated_at=CASE WHEN $field='interest' AND article_state.interest IS NOT excluded.interest
+                    THEN excluded.interest_updated_at ELSE article_state.interest_updated_at END
+            RETURNING read_at,saved_at,interest,note,first_opened_at,last_opened_at,interest_updated_at
             """;
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         cmd.Parameters.AddWithValue("$user", user.ToString("D"));
@@ -265,8 +325,11 @@ public sealed class NewsStore(string path)
         cmd.Parameters.AddWithValue("$saved", Value(saved || interest is not null || note is not null ? now : (long?)null));
         cmd.Parameters.AddWithValue("$interest", Value(interest));
         cmd.Parameters.AddWithValue("$note", Value(note));
+        cmd.Parameters.AddWithValue("$opened", Value(field == "opening" ? now : (long?)null));
+        cmd.Parameters.AddWithValue("$interestAt", Value(field == "interest" ? now : (long?)null));
         using var row = cmd.ExecuteReader();
-        return row.Read() ? new ArticleState(Number(row, 0), Number(row, 1), Text(row, 2), Text(row, 3)) : null;
+        return row.Read() ? new ArticleState(Number(row, 0), Number(row, 1), Text(row, 2), Text(row, 3),
+            Number(row, 4), Number(row, 5), Number(row, 6)) : null;
     }
 
     private SqliteConnection Open()

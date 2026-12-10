@@ -183,6 +183,8 @@ svg { display: block; inline-size: 1.25rem; block-size: 1.25rem; fill: none; str
 .entry[data-read='true'] .reading-label::before { background: transparent; outline: 1px solid currentColor; }
 .entry[data-read='true'] .headline { color: #4d4a44; }
 .entry[data-read='true'] .headline:hover { color: var(--red); }
+.entry[data-dismissed='true'] { opacity: .5; }
+.entry[data-dismissed='true'] .artwork img { filter: grayscale(1); }
 
 .controls, .votes, .utility { display: flex; flex-wrap: wrap; gap: .2rem; align-items: center; }
 .controls { margin-block-start: .23rem; gap: .15rem .5rem; }

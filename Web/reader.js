@@ -249,6 +249,7 @@ export async function mountReader(host, { request, install, standalone = false }
 
     function renderState() {
       row.dataset.read = String(item.readAt != null);
+      row.dataset.dismissed = String(item.interest === 'not-interested');
       readingLabel.textContent = item.readAt != null ? 'Leída' : 'Sin leer';
       interested.setAttribute('aria-pressed', String(item.interest === 'interested'));
       notInterested.setAttribute('aria-pressed', String(item.interest === 'not-interested'));
@@ -272,15 +273,14 @@ export async function mountReader(host, { request, install, standalone = false }
         Object.assign(item, state);
         renderState();
         const hidden = item.interest === 'not-interested';
-        if ((hidden || unread && item.readAt != null) && row.isConnected) {
+        if (hidden) {
+          lastHidden = { id: item.id, edition: storyEdition };
+          hiddenNotice.hidden = false;
+        } else if (unread && item.readAt != null && row.isConnected) {
           const target = row.nextElementSibling?.querySelector('a,button') ?? unreadButton;
           if (row.contains(root.activeElement)) target.focus();
           row.remove();
           showCount();
-        }
-        if (hidden) {
-          lastHidden = { id: item.id, edition: storyEdition };
-          hiddenNotice.hidden = false;
         }
         status.textContent = message;
         return true;
@@ -325,7 +325,7 @@ export async function mountReader(host, { request, install, standalone = false }
     });
     notInterested.addEventListener('click', () => {
       const interest = item.interest === 'not-interested' ? null : 'not-interested';
-      void update('interest', { interest }, interest ? 'Noticia ocultada y guardada para revisión.' : 'Se quitó la marca de interés.');
+      void update('interest', { interest }, interest ? 'Noticia atenuada; desaparece al recargar la lista.' : 'Se quitó la marca de interés.');
     });
     bookmark.addEventListener('click', () => {
       const saved = item.savedAt == null;

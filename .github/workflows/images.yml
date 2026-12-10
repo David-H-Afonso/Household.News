@@ -1,0 +1,84 @@
+name: Container images
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: household-news-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set image references
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 - <<'PY'
+          import re
+          import xml.etree.ElementTree as ET
+          version = ET.parse('Api/Household.News.csproj').findtext('./PropertyGroup/Version', '')
+          if not re.fullmatch(r'\d+\.\d+\.\d+', version):
+              raise SystemExit('Expected a version in Api/Household.News.csproj (major.minor.patch).')
+          print(version)
+          PY
+          )
+          namespace="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          {
+            echo "NEWS_API_IMAGE=$namespace/household-news-api:$version"
+            echo "NEWS_WEB_IMAGE=$namespace/household-news-web:$version"
+            echo "NEWS_COLLECT=false"
+            echo "NEWS_HTPASSWD_PATH=$RUNNER_TEMP/household-news-fixture.htpasswd"
+            echo "SMOKE_PROJECT=news-smoke-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          } >> "$GITHUB_ENV"
+
+      - name: Build API and reader
+        run: |
+          docker build --pull --platform linux/amd64 --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$NEWS_API_IMAGE" Api
+          docker build --pull --platform linux/amd64 --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$NEWS_WEB_IMAGE" Web
+
+      - name: Smoke-test the two images
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "reader:$(printf '%s\n' 'smoke-test-only' | openssl passwd -apr1 -stdin)" > "$NEWS_HTPASSWD_PATH"
+          chmod 644 "$NEWS_HTPASSWD_PATH"
+          compose=(docker compose --env-file /dev/null -p "$SMOKE_PROJECT" -f casaos/news.compose.yml)
+          "${compose[@]}" config --quiet
+          "${compose[@]}" up -d --pull never --wait --wait-timeout 60
+          url=http://127.0.0.1:6094
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$url/")" = 401
+          curl -fsS -u reader:smoke-test-only "$url/" | grep -F '<title>Noticias · Household</title>'
+          curl -fsS -u reader:smoke-test-only "$url/api/sources" | python3 -c 'import json,sys; assert len(json.load(sys.stdin)) == 5'
+          curl -fsS -u reader:smoke-test-only "$url/rss.xml" | python3 -c 'import sys,xml.etree.ElementTree as ET; assert ET.parse(sys.stdin).getroot().tag == "rss"'
+
+      - name: Remove isolated smoke resources
+        if: ${{ always() && env.SMOKE_PROJECT != '' }}
+        run: docker compose --env-file /dev/null -p "$SMOKE_PROJECT" -f casaos/news.compose.yml down --volumes
+
+      - name: Publish both images to GHCR
+        if: ${{ github.repository == 'David-H-Afonso/Household.News' && github.ref == 'refs/heads/main' }}
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          for image in "$NEWS_API_IMAGE" "$NEWS_WEB_IMAGE"; do
+            revision="${image%:*}:sha-$GITHUB_SHA"
+            docker tag "$image" "$revision"
+            docker push "$revision"
+            docker push "$image"
+          done

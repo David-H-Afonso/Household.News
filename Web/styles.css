@@ -1,0 +1,103 @@
+:root {
+  --paper: #f5f2e9;
+  --ink: #17292c;
+  --secondary: #425956;
+  --rule: #a4b8aa;
+  --accent: #185945;
+  --selected: #dfeddf;
+  --white: #fffdf6;
+  font: 16px/1.53 system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; }
+button, a { color: inherit; }
+button { font: inherit; cursor: pointer; }
+button:disabled { cursor: busy; opacity: .7; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+
+.reader {
+  width: min(100% - 2rem, 55rem);
+  margin: 1.25rem auto 3rem;
+}
+.masthead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .35rem 1rem;
+  padding-block: .35rem .85rem;
+  border-bottom: 3px double var(--accent);
+}
+.brand, .edition, .category, .meta {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: .83rem;
+}
+.brand { color: var(--accent); text-decoration: none; font-weight: 700; }
+.edition, .meta, .status { color: var(--secondary); }
+.intro { padding-block: 1rem .95rem; }
+h1, h2 { font-family: Georgia, 'Times New Roman', serif; line-height: 1.15; }
+h1 { margin: 0; font-size: clamp(2.6rem, 9vw, 4.65rem); letter-spacing: -.055em; font-weight: 400; }
+.intro p { margin: .55rem 0 0; color: var(--secondary); }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem; }
+.filter { display: inline-flex; gap: .2rem; background: var(--white); border: 1px solid var(--rule); border-radius: .4rem; padding: .2rem; }
+.filter button, .subtle, .more, .reading {
+  display: inline-flex;
+  min-height: 44px;
+  justify-content: center;
+  align-items: center;
+  padding: .5rem .85rem;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: .25rem;
+  font-size: .88rem;
+  font-weight: 640;
+}
+.filter button[aria-pressed="true"] { color: var(--accent); background: var(--selected); }
+.subtle, .reading { color: var(--accent); }
+.reading:hover, .subtle:hover { background: var(--selected); }
+.status { min-height: 1.4em; font-size: .87rem; margin-block: .7rem .45rem; }
+.timeline { list-style: none; padding: 0; margin: 0; }
+.entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: end;
+  column-gap: .85rem;
+  padding: 1rem .35rem 1rem .8rem;
+  border-top: 1px solid var(--rule);
+  border-inline-start: 4px solid var(--accent);
+}
+.entry[data-read="true"] { border-inline-start-color: transparent; }
+.entry h2 { font-size: clamp(1.17rem, 3.5vw, 1.55rem); margin: .33rem 0 .45rem; overflow-wrap: anywhere; }
+.story { text-decoration-color: var(--rule); text-decoration-thickness: 1px; text-underline-offset: .17em; }
+.story:hover { color: var(--accent); text-decoration-color: currentColor; }
+.entry[data-read="true"] h2 { color: var(--secondary); }
+.category { display: flex; align-items: center; gap: .45rem; font-weight: 700; color: var(--accent); overflow-wrap: anywhere; }
+.provider-mark {
+  min-width: 1.25rem;
+  height: 1.15rem;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid currentColor;
+  border-radius: .15rem;
+  font-size: .68rem;
+  line-height: 1;
+}
+.entry[data-source="eurogamer-es"] .category { color: #234a90; }
+.entry[data-source="factorio-blog"] .category, .entry[data-source="steam-427520"] .category { color: #843e18; }
+.meta { margin: 0; font-size: .77rem; }
+.more { border-color: var(--rule); background: var(--white); color: var(--accent); margin: .7rem 0; }
+.sources { margin-block: 1.2rem; border-block: 1px solid var(--rule); color: var(--secondary); padding: .65rem 0; }
+.sources summary { color: var(--accent); cursor: pointer; min-height: 44px; align-content: center; }
+.sources li { margin-block: .45rem; }
+
+@media (max-width: 34rem) {
+  .entry { grid-template-columns: minmax(0, 1fr); align-items: start; }
+  .reading { justify-self: start; padding-inline: .2rem; }
+  .meta { font-size: .82rem; }
+  .toolbar { gap: .2rem; }
+  .subtle { padding-inline: .3rem; }
+}

@@ -1,0 +1,5 @@
+icons/
+.env*
+*.htpasswd
+*.pem
+*.key

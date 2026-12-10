@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Noticias · Household</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/reader.js" type="module"></script>
+</head>
+<body>
+  <main class="reader">
+    <header class="masthead">
+      <a class="brand" href="/" aria-label="Noticias de Household">Household<span aria-hidden="true"> / </span> Noticias</a>
+      <time id="edition" class="edition"></time>
+    </header>
+    <section class="intro" aria-labelledby="page-title">
+      <h1 id="page-title">Noticias</h1>
+      <p>Tus publicaciones y juegos, del más reciente al más antiguo.</p>
+    </section>
+    <div class="toolbar">
+      <nav class="filter" aria-label="Estado de lectura">
+        <button id="all" type="button" aria-pressed="true">Todas</button>
+        <button id="unread" type="button" aria-pressed="false">Sin leer</button>
+      </nav>
+      <button id="refresh" class="subtle" type="button">Actualizar lista</button>
+    </div>
+    <p id="status" class="status" role="status">Cargando titulares…</p>
+    <ol id="articles" class="timeline" aria-label="Titulares"></ol>
+    <button id="more" class="more" type="button" hidden>Ver más noticias</button>
+    <details class="sources">
+      <summary>Estado de las fuentes</summary>
+      <p id="sources-status">Pendiente de consulta.</p>
+      <ul id="sources-list"></ul>
+      <a href="/rss.xml">RSS de titulares</a>
+    </details>
+  </main>
+</body>
+</html>

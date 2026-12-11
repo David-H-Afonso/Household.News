@@ -214,10 +214,8 @@ svg { display: block; inline-size: 1.25rem; block-size: 1.25rem; fill: none; str
 .more:hover { background: var(--red); color: var(--sheet); }
 
 .paper-footer { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; border-block-start: 4px double var(--rule); padding-block-start: 1rem; font-size: .89rem; color: var(--soft-ink); }
-.hidden-notice { position: fixed; z-index: 20; inset: auto 1rem 1rem; display: flex; align-items: center; justify-content: space-between; gap: .75rem; max-inline-size: 32rem; margin-inline: auto; padding: .5rem .75rem; border: 1px solid var(--red); border-radius: 4px; background: var(--sheet); color: var(--ink); box-shadow: 0 3px 14px #23132233; font-size: .9rem; }
-.hidden-notice button { min-block-size: 44px; padding: .4rem .65rem; border: 1px solid var(--red); border-radius: 3px; background: transparent; color: var(--red); font-weight: 750; }
-.hidden-notice button:hover { background: var(--red-pale); }
-.hidden-notice button[aria-disabled="true"] { opacity: .65; cursor: progress; }
+.undo-interest { min-block-size: 44px; padding-inline: .5rem; border: 0; background: transparent; color: var(--red); font-size: .82rem; font-weight: 750; text-decoration: underline; }
+.undo-interest[aria-disabled="true"] { opacity: .65; cursor: progress; }
 .paper-footer a, .text-action, .sources summary { display: flex; align-items: center; min-block-size: 44px; }
 .sources summary { display: list-item; padding-block: .65rem; cursor: pointer; font-weight: 700; }
 .sources ul { max-block-size: 18rem; overflow: auto; margin: 0 0 .6rem; padding-inline-start: 1rem; }

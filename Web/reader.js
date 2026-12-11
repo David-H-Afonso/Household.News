@@ -177,8 +177,8 @@ export async function mountReader(host, { request, install, standalone = false }
   const noteText = select('note');
   const noteSave = select('save-note');
   const noteError = select('note-error');
-  const hiddenNotice = select('hidden-notice');
   const undoHidden = select('undo-hidden');
+  const noteForm = select('note-form');
   const installButton = select('install-news');
   const installHelp = select('install-help');
   let runningList;
@@ -296,10 +296,14 @@ export async function mountReader(host, { request, install, standalone = false }
         Object.assign(item, state);
         renderState();
         const hidden = item.interest === 'not-interested';
-        if (hidden) {
+        if (kind === 'interest' && hidden) {
           lastHidden = { id: item.id, edition: storyEdition };
-          hiddenNotice.hidden = false;
-        } else if (unread && item.readAt != null && row.isConnected) {
+          undoHidden.hidden = false;
+        } else if (kind === 'interest' && lastHidden?.id === item.id) {
+          lastHidden = null;
+          undoHidden.hidden = true;
+        }
+        if (!hidden && unread && item.readAt != null && row.isConnected) {
           const target = row.nextElementSibling?.querySelector('a,button') ?? unreadButton;
           if (row.contains(root.activeElement)) target.focus();
           row.remove();
@@ -348,7 +352,7 @@ export async function mountReader(host, { request, install, standalone = false }
     });
     notInterested.addEventListener('click', () => {
       const interest = item.interest === 'not-interested' ? null : 'not-interested';
-      void update('interest', { interest }, interest ? 'Noticia atenuada; desaparece al recargar la lista.' : 'Se quitó la marca de interés.');
+      void update('interest', { interest }, interest ? '' : 'Se quitó la marca de interés.');
     });
     bookmark.addEventListener('click', () => {
       const saved = item.savedAt == null;
@@ -495,7 +499,7 @@ export async function mountReader(host, { request, install, standalone = false }
       if (lastHidden === previous) {
         const returnFocus = root.activeElement === undoHidden;
         lastHidden = null;
-        hiddenNotice.hidden = true;
+        undoHidden.hidden = true;
         if (returnFocus) unreadButton.focus();
       }
       if (edition === previous.edition) await load();
@@ -507,16 +511,14 @@ export async function mountReader(host, { request, install, standalone = false }
       undoHidden.removeAttribute('aria-disabled');
     }
   });
-  select('dismiss-hidden').addEventListener('click', event => {
-    const returnFocus = root.activeElement === event.currentTarget;
-    lastHidden = null;
-    hiddenNotice.hidden = true;
-    if (returnFocus) unreadButton.focus();
-  });
-
-  select('note-form').addEventListener('submit', async event => {
+  noteText.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.metaKey || event.isComposing) return;
     event.preventDefault();
-    if (!editing) return;
+    if (!event.repeat && !noteSave.disabled) noteForm.requestSubmit(noteSave);
+  });
+  noteForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!editing || noteSave.disabled) return;
     const current = editing;
     noteSave.disabled = true;
     noteError.hidden = true;

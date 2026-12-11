@@ -54,6 +54,7 @@
         <div class="timeline-heading">
           <h2 id="timeline-title">Últimas noticias</h2>
           <p id="refresh-info" class="refresh-info"></p>
+          <button id="undo-hidden" class="undo-interest" type="button" aria-label="Deshacer la última marca de No me interesa" hidden>Deshacer</button>
         </div>
         <p id="status" class="status" role="status" aria-atomic="true"></p>
         <ol id="articles" class="timeline"></ol>
@@ -70,11 +71,6 @@
         </details>
         <a href="/dashboard">Volver a Household</a>
       </footer>
-      <div id="hidden-notice" class="hidden-notice" role="status" hidden>
-        <span>Noticia atenuada; desaparece al recargar la lista. PhoneBox ya no la muestra.</span>
-        <button id="undo-hidden" type="button">Deshacer</button>
-        <button id="dismiss-hidden" type="button" aria-label="Cerrar aviso">×</button>
-      </div>
     </main>
 
     <dialog id="notebook" class="notebook" aria-labelledby="notebook-title">
@@ -84,7 +80,7 @@
         <p id="note-story" class="note-story"></p>
         <label for="note">Tu nota (opcional)</label>
         <textarea id="note" rows="5" maxlength="1000" aria-describedby="note-hint" placeholder="¿Por qué quieres volver a esta noticia?"></textarea>
-        <p id="note-hint" class="note-hint">Solo tú puedes verla. Déjala en blanco para quitarla.</p>
+        <p id="note-hint" class="note-hint">Solo tú puedes verla. Déjala en blanco para quitarla. Enter guarda; Shift + Enter añade una línea.</p>
         <p id="note-error" class="note-error" role="alert" hidden></p>
         <div class="note-actions">
           <button id="cancel-note" type="button">Cancelar</button>

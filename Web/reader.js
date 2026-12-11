@@ -1,3 +1,4 @@
+const steamLogo = 'https://store.steampowered.com/favicon.ico';
 const providers = {
   'eurogamer-es': ['eurogamer', 'Videojuegos', 'EG', 'https://www.eurogamer.es/favicon.ico'],
   'nintenderos': ['nintendo', 'Nintendo', 'N', 'https://www.nintenderos.com/favicon.ico'],
@@ -15,7 +16,8 @@ const providers = {
   '20minutos-nacional': ['tech', 'Nacional', '20', 'https://www.20minutos.es/favicon.ico'],
   'elmundo-espana': ['eurogamer', 'España', 'EM', 'https://e00-elmundo.uecdn.es/imagen/canalima144.gif'],
   'abc-espana': ['wow', 'España', 'ABC', 'https://www.abc.es/favicon.ico'],
-  'steam': ['steam', 'Anuncio de Steam', 'ST', 'https://store.steampowered.com/favicon.ico'],
+  'steam-blog': ['steam', 'Steam', 'ST', steamLogo],
+  'steam': ['steam', 'Anuncio de Steam', 'ST', steamLogo],
 };
 
 const symbols = {
@@ -74,7 +76,7 @@ function address(value, httpsOnly = false) {
   } catch { return null; }
 }
 
-function picture(url, fallback, eager) {
+function picture(url, fallback, eager, onError) {
   const image = node('img');
   image.alt = '';
   image.decoding = 'async';
@@ -82,7 +84,10 @@ function picture(url, fallback, eager) {
   image.loading = eager ? 'eager' : 'lazy';
   if (eager) image.fetchPriority = 'high';
   image.addEventListener('load', () => image.classList.add('loaded'));
-  image.addEventListener('error', () => image.remove(), { once: true });
+  image.addEventListener('error', () => {
+    image.remove();
+    onError?.();
+  }, { once: true });
   image.src = url;
   fallback.append(image);
 }
@@ -100,13 +105,30 @@ function wait(milliseconds, signal) {
   });
 }
 
-function artwork(item, eager) {
+function artwork(item, eager, featured) {
   const steam = item.kind === 'steam' && /^steam-\d+$/.test(item.sourceId) ? item.sourceId.slice(6) : null;
-  const url = address(item.imageUrl, true) ?? (steam && `https://shared.steamstatic.com/store_item_assets/steam/apps/${steam}/header.jpg`);
+  const hero = address(item.heroUrl, true);
+  const cover = address(item.coverUrl, true);
+  const wide = featured && matchMedia('(min-width: 66rem)').matches;
+  const candidates = [...new Set([
+    address(item.imageUrl, true), wide ? hero : cover, wide ? cover : hero,
+    steam && `https://shared.steamstatic.com/store_item_assets/steam/apps/${steam}/header.jpg`,
+  ].filter(Boolean))];
+  const logo = item.sourceId === 'fitgirl-repacks' ? providers['fitgirl-repacks'][3]
+    : steam || item.sourceId === 'steam-blog' ? steamLogo : null;
   const art = node('div', 'artwork');
   art.setAttribute('aria-hidden', 'true');
   art.append(glyph('paper'));
-  if (url) picture(url, art, eager);
+  const loadNext = () => {
+    const url = candidates.shift();
+    if (url) {
+      picture(url, art, eager, loadNext);
+    } else if (logo) {
+      art.classList.add('artwork-source');
+      picture(logo, art, eager);
+    }
+  };
+  loadNext();
   return art;
 }
 
@@ -207,13 +229,13 @@ export async function mountReader(host, { request, install, standalone = false }
     noteText.focus();
   }
 
-  function story(item, eager) {
+  function story(item, eager, featured) {
     const storyEdition = edition;
     const fallback = ['other', 'Noticias', item.source.slice(0, 2).toUpperCase()];
     const [theme, section, initials, icon] = providers[item.kind === 'steam' ? 'steam' : item.sourceId] ?? fallback;
     const row = node('li', 'entry');
     row.dataset.theme = theme;
-    const art = artwork(item, eager);
+    const art = artwork(item, eager, featured);
     const text = node('div', 'story-body');
     const aside = node('div', 'kicker');
     const sourceMark = node('span', 'provider-logo');
@@ -356,7 +378,7 @@ export async function mountReader(host, { request, install, standalone = false }
       const page = await request(`/api/articles?${query}`, { signal });
       if (signal.aborted) return false;
       if (!append) articles.replaceChildren();
-      articles.append(...page.items.map((item, index) => story(item, !append && index < 4)));
+      articles.append(...page.items.map((item, index) => story(item, !append && index < 4, !append && page.items.length >= 4 && index === 0)));
       cursor = page.next;
       showCount();
       if (!manual) status.textContent = '';

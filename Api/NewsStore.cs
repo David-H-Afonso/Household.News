@@ -4,7 +4,7 @@ namespace Household.News;
 
 public sealed record Article(string Id, string SourceId, string Source, string Kind, string Title, string Url,
     long? PublishedAt, string? ImageUrl = null, long? ReadAt = null, long? SavedAt = null,
-    string? Interest = null, string? Note = null);
+    string? Interest = null, string? Note = null, string? CoverUrl = null, string? HeroUrl = null);
 public sealed record ArticlePage(IReadOnlyList<Article> Items, string? Next);
 public sealed record ArticleState(long? ReadAt, long? SavedAt, string? Interest, string? Note,
     long? FirstOpenedAt = null, long? LastOpenedAt = null, long? InterestUpdatedAt = null);
@@ -244,6 +244,9 @@ public sealed class NewsStore(string path)
             DO UPDATE SET title=excluded.title,url=excluded.url,
                 published_at=COALESCE(excluded.published_at,articles.published_at),
                 image_url=COALESCE(excluded.image_url,articles.image_url)
+            WHERE articles.title IS NOT excluded.title OR articles.url IS NOT excluded.url
+                OR (excluded.published_at IS NOT NULL AND articles.published_at IS NOT excluded.published_at)
+                OR (excluded.image_url IS NOT NULL AND articles.image_url IS NOT excluded.image_url)
             """ : "DO NOTHING";
         foreach (var item in items)
         {

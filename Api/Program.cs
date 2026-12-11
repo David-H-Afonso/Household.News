@@ -60,6 +60,19 @@ builder.Services.AddHttpClient<FeedReader>(http =>
     UseCookies = false,
     AutomaticDecompression = System.Net.DecompressionMethods.All,
 });
+builder.Services.AddHttpClient(nameof(SteamCovers), http =>
+{
+    http.Timeout = TimeSpan.FromSeconds(8);
+    http.MaxResponseContentBufferSize = 512 * 1024;
+    http.DefaultRequestHeaders.UserAgent.ParseAdd("Household.News/1.0");
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+{
+    AllowAutoRedirect = false,
+    UseCookies = false,
+    AutomaticDecompression = DecompressionMethods.All,
+});
+builder.Services.AddSingleton<SteamCovers>();
+builder.Services.AddHostedService(services => services.GetRequiredService<SteamCovers>());
 builder.Services.AddHttpClient<HouseholdSession>(client =>
 {
     client.Timeout = TimeSpan.FromSeconds(5);
@@ -108,10 +121,10 @@ reader.MapPut("/api/refresh", (string? edition, HttpContext http, Collector coll
     var queued = sources.Count > 0;
     return Results.Json(new { queued, sources }, statusCode: queued ? 202 : 200);
 });
-reader.MapGet("/api/articles", (bool? unread, string? before, string? edition, HttpContext http, NewsStore news) =>
+reader.MapGet("/api/articles", (bool? unread, string? before, string? edition, HttpContext http, NewsStore news, SteamCovers covers) =>
     (before is not null && !IsArticleId(before)) || !EditionName.Valid(edition ?? EditionName.Main)
         ? Results.BadRequest()
-        : Results.Ok(news.List(HouseholdSession.UserId(http), edition ?? EditionName.Main, unread == true, before)));
+        : Results.Ok(covers.WithCovers(news.List(HouseholdSession.UserId(http), edition ?? EditionName.Main, unread == true, before))));
 reader.MapGet("/rss.xml", (string? edition, HttpContext http, NewsStore news) =>
 {
     edition ??= EditionName.Main;

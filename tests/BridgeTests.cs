@@ -78,10 +78,51 @@ try
     File.WriteAllText(settingsPath, "{}");
     Assert(PhoneBoxSettings.Load(config) is null, "invalid settings fail closed");
     Console.WriteLine("PhoneBox: chronological gaming scope, user isolation, read/open and safe settings passed.");
+
+    var catalogPath = Path.Combine(root, "catalog.json");
+    File.WriteAllText(catalogPath, """
+        [{"id":"steam-blog","kind":"rss","name":"Noticias de Steam",
+          "url":"https://store.steampowered.com/feeds/news/app/593110/?l=spanish&cc=ES"}]
+        """);
+    var catalogConfig = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        { ["News:CatalogPath"] = catalogPath }).Build();
+    var steamBlog = Catalog.Load(catalogConfig).Sources.Single();
+    Assert(steamBlog.Edition == EditionName.Main, "Steam news belongs in Games and technology");
+
+    using var http = new HttpClient(new SteamBlogFixture());
+    var result = await new FeedReader(http, store).Read(steamBlog, check, CancellationToken.None);
+    var announcement = result.Items.Single();
+    Assert(announcement.SourceId == steamBlog.Id && announcement.Title == "¡Comienza el festival de Steam!"
+        && announcement.Url == "https://store.steampowered.com/news/app/593110/view/123"
+        && announcement.ImageUrl == "https://clan.fastly.steamstatic.com/images/27766192/festival.jpg",
+        "official Spanish Steam RSS resolves the headline, article link and image");
+    Console.WriteLine("Steam News: official Spanish RSS catalog and image passed.");
 }
 finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Delete(root, true); }
 
 static void Assert(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException(message);
+}
+
+sealed class SteamBlogFixture : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        if (request.RequestUri?.AbsoluteUri != "https://store.steampowered.com/feeds/news/app/593110/?l=spanish&cc=ES")
+            throw new InvalidOperationException("The Steam blog must use the official Spanish RSS URL.");
+
+        return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new StringContent("""
+                <rss version="2.0"><channel><title>Noticias de Steam</title><item>
+                  <title>¡Comienza el festival de Steam!</title>
+                  <link>https://store.steampowered.com/news/app/593110/view/123</link>
+                  <guid>https://store.steampowered.com/news/app/593110/view/123</guid>
+                  <pubDate>Fri, 11 Dec 2026 10:00:00 GMT</pubDate>
+                  <enclosure url="https://clan.fastly.steamstatic.com/images/27766192/festival.jpg" type="image/jpeg" length="1234"/>
+                </item></channel></rss>
+                """, System.Text.Encoding.UTF8, "text/xml"),
+        });
+    }
 }

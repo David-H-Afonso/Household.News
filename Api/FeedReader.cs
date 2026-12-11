@@ -26,6 +26,7 @@ public sealed class FeedReader(HttpClient http, NewsStore store)
         "www.nintenderos.com", "i.ytimg.com",
         "imagenes.elpais.com", "img.europapress.es", "static.eldiario.es", "imagenes.20minutos.es", "e00-elmundo.uecdn.es",
         "www.abc.es", "static.abc.es", "fitgirl-repacks.site",
+        "clan.fastly.steamstatic.com",
     };
     private static readonly HashSet<string> SteamImageHosts = new(StringComparer.OrdinalIgnoreCase)
     {

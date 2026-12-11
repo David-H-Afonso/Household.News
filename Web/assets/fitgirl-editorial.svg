@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#142d34"/>
+      <stop offset="1" stop-color="#33565a"/>
+    </linearGradient>
+    <pattern id="engraving" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(18)">
+      <path d="M0 0v7" stroke="#142d34" stroke-width="1" opacity=".22"/>
+    </pattern>
+    <clipPath id="moon"><circle cx="416" cy="142" r="115"/></clipPath>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h640v360H0z"/>
+  <g fill="#e1bd79" opacity=".7">
+    <circle cx="69" cy="75" r="1.8"/><circle cx="178" cy="54" r="2"/><circle cx="283" cy="78" r="1.4"/>
+    <circle cx="557" cy="47" r="2"/><circle cx="582" cy="130" r="1.7"/><circle cx="588" cy="201" r="1.4"/>
+    <path d="M107 110v22m-11-11h22m424-18v16m-8-8h16" stroke="#e1bd79" fill="none"/>
+  </g>
+  <circle cx="416" cy="142" r="115" fill="#e8c588"/>
+  <path d="M298 33h238v220H298z" fill="url(#engraving)" clip-path="url(#moon)"/>
+  <path d="M0 271c80 15 115-12 180-5s81 18 153 5 113-7 160 1 98-3 147-10v98H0z" fill="#182f39"/>
+  <g fill="none" stroke="#789589" stroke-linecap="round">
+    <path d="M15 300c59-5 119 11 177 1m283-9c46-9 94-7 145-2m-31 31 30-1M31 331c48-6 69 3 109 1m111 5c69-8 124 1 191-4" opacity=".65" stroke-width="2"/>
+    <path d="M213 312c82-8 152 6 241-6m69 30 88-5M55 309l64 4" opacity=".45"/>
+  </g>
+  <g stroke="#192e32" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m223 259 225-1 48-23-23 45-36 17H287l-42-15z" fill="#111f29" stroke-width="4"/>
+    <path d="M252 274h193l32-14m-207 28h164" fill="none" stroke="#b48b60" stroke-width="2"/>
+    <path d="M287 258V142m60 117V72m71 188V123m-70 3 114 120m-176-69-43 78m101-142-59 138m131-102 59 98" fill="none" stroke-width="3"/>
+    <path d="M351 80q28-10 55 2-23 7-51 18z" fill="#a7443e" stroke="none"/>
+    <path d="M294 151q-9 35-33 70 29-8 57 2-13-41-12-72z" fill="#bc8d58" stroke-width="3"/>
+    <path d="M341 111q-15 37-41 73 43-12 78 3-18-43-20-76z" fill="#ead3a3" stroke-width="4"/>
+    <path d="M337 183q-18 25-32 58 47-15 83 1-13-29-24-58z" fill="#d0a774" stroke-width="4"/>
+    <path d="M415 148q-7 35-28 68 33-11 60 2-13-35-16-69z" fill="#eed5a3" stroke-width="4"/>
+    <path d="M329 156q19-7 34 1m-28 63 34 1m35-28 28 1" fill="none" opacity=".45"/>
+  </g>
+  <path d="M183 299c65-12 99 10 174 5s105-19 171-12-55 14-93 22-111 11-180 0z" fill="#958b6d" opacity=".33"/>
+  <path d="M13 13h614v334H13z" fill="none" stroke="#d4ab72" stroke-width="1.2" opacity=".55"/>
+</svg>

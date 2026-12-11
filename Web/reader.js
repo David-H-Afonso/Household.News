@@ -1,4 +1,6 @@
 const steamLogo = 'https://store.steampowered.com/favicon.ico';
+const fitgirlArtwork = new URL('./assets/fitgirl-editorial.svg', import.meta.url).href;
+const steamArtwork = new URL('./assets/steam-editorial.svg', import.meta.url).href;
 const providers = {
   'eurogamer-es': ['eurogamer', 'Videojuegos', 'EG', 'https://www.eurogamer.es/favicon.ico'],
   'nintenderos': ['nintendo', 'Nintendo', 'N', 'https://www.nintenderos.com/favicon.ico'],
@@ -114,8 +116,8 @@ function artwork(item, eager, featured) {
     address(item.imageUrl, true), wide ? hero : cover, wide ? cover : hero,
     steam && `https://shared.steamstatic.com/store_item_assets/steam/apps/${steam}/header.jpg`,
   ].filter(Boolean))];
-  const logo = item.sourceId === 'fitgirl-repacks' ? providers['fitgirl-repacks'][3]
-    : steam || item.sourceId === 'steam-blog' ? steamLogo : null;
+  const illustration = item.sourceId === 'fitgirl-repacks' ? fitgirlArtwork
+    : steam || item.sourceId === 'steam-blog' ? steamArtwork : null;
   const art = node('div', 'artwork');
   art.setAttribute('aria-hidden', 'true');
   art.append(glyph('paper'));
@@ -123,9 +125,8 @@ function artwork(item, eager, featured) {
     const url = candidates.shift();
     if (url) {
       picture(url, art, eager, loadNext);
-    } else if (logo) {
-      art.classList.add('artwork-source');
-      picture(logo, art, eager);
+    } else if (illustration) {
+      picture(illustration, art, eager);
     }
   };
   loadNext();

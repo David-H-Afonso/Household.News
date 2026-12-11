@@ -1,18 +1,27 @@
-name: Container images
+name: Container images and release
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: household-news-images-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  images:
+  quality:
+    uses: ./.github/workflows/validate.yml
+
+  publish-image:
+    name: Build, smoke-test and publish images
+    if: github.ref == 'refs/heads/main' && needs.quality.outputs.already_published != 'true'
+    needs: quality
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
@@ -21,34 +30,71 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set image references
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/metadata-action@v5
+        id: meta-api
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/household-news-api
+          tags: |
+            type=raw,value=${{ needs.quality.outputs.version }}
+            type=raw,value=latest
+            type=ref,event=branch
+            type=sha
+          labels: org.opencontainers.image.version=${{ needs.quality.outputs.version }}
+
+      - uses: docker/metadata-action@v5
+        id: meta-web
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/household-news-web
+          tags: |
+            type=raw,value=${{ needs.quality.outputs.version }}
+            type=raw,value=latest
+            type=ref,event=branch
+            type=sha
+          labels: org.opencontainers.image.version=${{ needs.quality.outputs.version }}
+
+      - name: Build API image
+        uses: docker/build-push-action@v6
+        with:
+          context: Api
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: ${{ steps.meta-api.outputs.tags }}
+          labels: ${{ steps.meta-api.outputs.labels }}
+          cache-from: type=gha,scope=news-api
+          cache-to: type=gha,mode=max,scope=news-api
+
+      - name: Build reader image
+        uses: docker/build-push-action@v6
+        with:
+          context: Web
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: ${{ steps.meta-web.outputs.tags }}
+          labels: ${{ steps.meta-web.outputs.labels }}
+          cache-from: type=gha,scope=news-web
+          cache-to: type=gha,mode=max,scope=news-web
+
+      - name: Set smoke environment
         shell: bash
         run: |
           set -euo pipefail
-          version=$(python3 - <<'PY'
-          import re
-          import xml.etree.ElementTree as ET
-          version = ET.parse('Api/Household.News.csproj').findtext('./PropertyGroup/Version', '')
-          if not re.fullmatch(r'\d+\.\d+\.\d+', version):
-              raise SystemExit('Expected a version in Api/Household.News.csproj (major.minor.patch).')
-          print(version)
-          PY
-          )
           namespace="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
           {
-            echo "NEWS_API_IMAGE=$namespace/household-news-api:$version"
-            echo "NEWS_WEB_IMAGE=$namespace/household-news-web:$version"
+            echo "NEWS_API_IMAGE=$namespace/household-news-api:${{ needs.quality.outputs.version }}"
+            echo "NEWS_WEB_IMAGE=$namespace/household-news-web:${{ needs.quality.outputs.version }}"
             echo "NEWS_COLLECT=false"
             echo "NEWS_HOUSEHOLD_SESSION_URL=http://host.docker.internal:18081/auth/me"
             echo "SMOKE_PROJECT=news-smoke-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           } >> "$GITHUB_ENV"
-
-      - name: Build API and reader
-        run: |
-          python3 -m unittest discover -s tests -p test_phonebox_open.py -v
-          docker run --rm --platform linux/amd64 -v "$PWD:/src" -w /src mcr.microsoft.com/dotnet/sdk:10.0 dotnet run --project tests/BridgeTests.csproj -c Release
-          docker build --pull --platform linux/amd64 --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$NEWS_API_IMAGE" Api
-          docker build --pull --platform linux/amd64 --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$NEWS_WEB_IMAGE" Web
 
       - name: Smoke-test the two images
         shell: bash
@@ -85,18 +131,34 @@ jobs:
         if: ${{ always() && env.SMOKE_PROJECT != '' }}
         run: docker compose --env-file /dev/null -p "$SMOKE_PROJECT" -f casaos/news.compose.yml down --volumes
 
-      - name: Publish both images to GHCR
-        if: ${{ github.repository == 'David-H-Afonso/Household.News' && github.ref == 'refs/heads/main' }}
+      - name: Publish smoke-tested images to GHCR
         shell: bash
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          trap 'docker logout ghcr.io' EXIT
-          for image in "$NEWS_API_IMAGE" "$NEWS_WEB_IMAGE"; do
-            revision="${image%:*}:sha-$GITHUB_SHA"
-            docker tag "$image" "$revision"
-            docker push "$revision"
-            docker push "$image"
+          {
+            echo "${{ steps.meta-api.outputs.tags }}"
+            echo "${{ steps.meta-web.outputs.tags }}"
+          } | while IFS= read -r tag; do
+            [ -n "$tag" ] && docker push "$tag"
           done
+
+  release:
+    needs: [quality, publish-image]
+    if: always() && github.ref == 'refs/heads/main' && needs.quality.result == 'success' && (needs.publish-image.result == 'success' || (needs.publish-image.result == 'skipped' && needs.quality.outputs.already_published == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Release the validated commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_PUBLICATION_ALLOWED: 'true'
+        run: node scripts/versioning/release.mjs --publish

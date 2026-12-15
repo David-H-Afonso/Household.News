@@ -4,8 +4,11 @@ using System.Text.RegularExpressions;
 
 namespace Household.News;
 
+public sealed record SourceFilters(string[]? CategoriesAllowed = null, string[]? CategoriesExcluded = null,
+    string[]? UrlSegmentsAllowed = null, string[]? UrlSegmentsExcluded = null);
+
 public sealed record NewsSource(string Id, string Kind, string Name, string? Url, int? AppId,
-    string Edition = EditionName.Main, bool Personal = false);
+    string Edition = EditionName.Main, bool Personal = false, SourceFilters? Filters = null);
 
 public static class EditionName
 {

@@ -3,6 +3,7 @@
   { "id": "gaming-on-linux", "kind": "rss", "name": "GamingOnLinux", "url": "https://www.gamingonlinux.com/article_rss.php" },
   { "id": "factorio-blog", "kind": "rss", "name": "Factorio · Blog", "url": "https://www.factorio.com/blog/rss" },
   { "id": "anaitgames", "kind": "rss", "name": "AnaitGames", "url": "https://www.anaitgames.com/feed" },
+  { "id": "vidaextra", "kind": "rss", "name": "VidaExtra", "url": "https://www.vidaextra.com/feedburner.xml", "filters": { "urlSegmentsExcluded": ["cine", "series", "television", "tv", "comics", "comic", "literatura", "ecommerce", "compras", "ofertas", "seleccion", "selecciones"] } },
   { "id": "3djuegos", "kind": "rss", "name": "3DJuegos", "url": "https://www.3djuegos.com/feedburner.xml" },
   { "id": "gamesindustry", "kind": "rss", "name": "GamesIndustry.biz", "url": "https://www.gamesindustry.biz/feed" },
   { "id": "vgc", "kind": "rss", "name": "Video Games Chronicle", "url": "https://www.videogameschronicle.com/feed/" },

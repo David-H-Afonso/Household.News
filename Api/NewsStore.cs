@@ -18,6 +18,7 @@ public sealed class NewsStore(string path)
 {
     private const int PageSize = 40;
     private readonly string _file = Path.GetFullPath(path);
+    private IReadOnlyDictionary<string, NewsSource> _filters = new Dictionary<string, NewsSource>();
 
     public void Initialize(IReadOnlyList<NewsSource> sources, Guid? legacyReader = null)
     {
@@ -40,7 +41,8 @@ public sealed class NewsStore(string path)
             );
             CREATE TABLE IF NOT EXISTS articles (
                 id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id), title TEXT NOT NULL,
-                url TEXT NOT NULL, published_at INTEGER, read_at INTEGER, image_url TEXT
+                url TEXT NOT NULL, published_at INTEGER, read_at INTEGER, image_url TEXT,
+                filtered INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS timeline ON articles (COALESCE(published_at, -1) DESC, id DESC);
             CREATE TABLE IF NOT EXISTS article_state (
@@ -108,6 +110,13 @@ public sealed class NewsStore(string path)
             schema.ExecuteNonQuery();
         }
 
+        schema.CommandText = "SELECT count(*) FROM pragma_table_info('articles') WHERE name='filtered'";
+        if ((long)schema.ExecuteScalar()! == 0)
+            schema.CommandText = "ALTER TABLE articles ADD COLUMN filtered INTEGER NOT NULL DEFAULT 0";
+        else
+            schema.CommandText = "SELECT 1";
+        schema.ExecuteNonQuery();
+
         // The old single-reader marks are not assigned to the first person who signs in.
         // Import them once, only when the owner was explicitly configured.
         if (legacyReader is Guid owner)
@@ -134,6 +143,7 @@ public sealed class NewsStore(string path)
         disable.CommandText = "UPDATE sources SET active=0 WHERE personal_url IS NULL";
         disable.ExecuteNonQuery();
 
+        _filters = sources.ToDictionary(source => source.Id, source => source);
         foreach (var source in sources)
         {
             using var upsert = db.CreateCommand();
@@ -147,6 +157,29 @@ public sealed class NewsStore(string path)
             upsert.Parameters.AddWithValue("$kind", source.Kind);
             upsert.Parameters.AddWithValue("$edition", source.Edition);
             upsert.ExecuteNonQuery();
+        }
+
+        foreach (var source in sources)
+        {
+            using var rows = db.CreateCommand();
+            rows.Transaction = tx;
+            rows.CommandText = "SELECT id,url FROM articles WHERE source_id=$source";
+            rows.Parameters.AddWithValue("$source", source.Id);
+            var matches = new List<(string Id, bool Filtered)>();
+            using (var reader = rows.ExecuteReader())
+                while (reader.Read()) matches.Add((reader.GetString(0),
+                    !SourceFilter.Allows(source, new FeedMetadata([], reader.GetString(1)))));
+
+            foreach (var match in matches)
+            {
+                using var update = db.CreateCommand();
+                update.Transaction = tx;
+                update.CommandText = "UPDATE articles SET filtered=$filtered WHERE id=$id";
+                update.Parameters.AddWithValue("$filtered", match.Filtered ? 1 : 0);
+                update.Parameters.AddWithValue("$id", match.Id);
+                update.ExecuteNonQuery();
+            }
+
         }
 
         PromoteBackupStates(db, tx);
@@ -224,7 +257,7 @@ public sealed class NewsStore(string path)
             SELECT a.id,a.source_id,s.name,s.kind,a.title,a.url,a.published_at,a.image_url,
                 NULL,NULL,NULL,NULL,NULL,NULL
             FROM articles a JOIN sources s ON s.id=a.source_id
-            WHERE s.active=1 AND s.kind='rss' AND s.id=$source
+            WHERE s.active=1 AND a.filtered=0 AND s.kind='rss' AND s.id=$source
             AND (s.personal_url IS NULL OR EXISTS (
                 SELECT 1 FROM reader_profiles p,json_each(p.document,'$.customFeeds') f
                 WHERE p.user_id=$user AND p.kind='sources' AND json_extract(f.value,'$.id')=s.id
@@ -518,18 +551,19 @@ public sealed class NewsStore(string path)
         return inserted;
     }
 
-    private static int WriteArticles(SqliteConnection db, SqliteTransaction tx, string source,
+    private int WriteArticles(SqliteConnection db, SqliteTransaction tx, string source,
         IReadOnlyList<Article> items, bool refresh)
     {
         var written = 0;
         const string insert = """
-            INSERT INTO articles(id,source_id,title,url,published_at,image_url) VALUES($id,$source,$title,$url,$published,$image)
+            INSERT INTO articles(id,source_id,title,url,published_at,image_url,filtered) VALUES($id,$source,$title,$url,$published,$image,$filtered)
             ON CONFLICT(id)
             """;
         var conflict = refresh ? """
             DO UPDATE SET title=excluded.title,url=excluded.url,
                 published_at=COALESCE(excluded.published_at,articles.published_at),
-                image_url=COALESCE(excluded.image_url,articles.image_url)
+                image_url=COALESCE(excluded.image_url,articles.image_url),
+                filtered=excluded.filtered
             WHERE articles.title IS NOT excluded.title OR articles.url IS NOT excluded.url
                 OR (excluded.published_at IS NOT NULL AND articles.published_at IS NOT excluded.published_at)
                 OR (excluded.image_url IS NOT NULL AND articles.image_url IS NOT excluded.image_url)
@@ -545,6 +579,8 @@ public sealed class NewsStore(string path)
             upsert.Parameters.AddWithValue("$url", item.Url);
             upsert.Parameters.AddWithValue("$published", Value(item.PublishedAt));
             upsert.Parameters.AddWithValue("$image", Value(item.ImageUrl));
+            upsert.Parameters.AddWithValue("$filtered", _filters.TryGetValue(source, out var newsSource)
+                && !SourceFilter.Allows(newsSource, new FeedMetadata([], item.Url)) ? 1 : 0);
             written += upsert.ExecuteNonQuery();
         }
         if (written > 0) PromoteBackupStates(db, tx, source: source);
@@ -560,7 +596,7 @@ public sealed class NewsStore(string path)
             SELECT a.id,a.source_id,s.name,s.kind,a.title,a.url,a.published_at,a.image_url,
                 state.read_at,state.saved_at,state.interest,state.note,state.interest_reasons,state.interest_other
             FROM articles a JOIN sources s ON s.id=a.source_id
-            LEFT JOIN article_state state ON state.article_id=a.id AND state.user_id=$user WHERE s.active=1 AND s.edition=$edition
+            LEFT JOIN article_state state ON state.article_id=a.id AND state.user_id=$user WHERE s.active=1 AND a.filtered=0 AND s.edition=$edition
             AND (s.kind='steam' OR s.id IN (
                 SELECT j.value FROM reader_profiles p, json_each(p.document,'$.subscribedSourceIds') j
                 WHERE p.user_id=$user AND p.kind='sources'
@@ -594,7 +630,7 @@ public sealed class NewsStore(string path)
             FROM json_each($ids) ranked JOIN articles a ON a.id=ranked.value
             JOIN sources s ON s.id=a.source_id AND s.active=1
             LEFT JOIN article_state state ON state.article_id=a.id AND state.user_id=$user
-            WHERE ($unread=0 OR state.read_at IS NULL)
+            WHERE a.filtered=0 AND ($unread=0 OR state.read_at IS NULL)
             AND (s.kind='steam' OR s.id IN (
                 SELECT j.value FROM reader_profiles p, json_each(p.document,'$.subscribedSourceIds') j
                 WHERE p.user_id=$user AND p.kind='sources'

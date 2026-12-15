@@ -20,9 +20,38 @@ try
     var configForProfiles = new ConfigurationBuilder().Build();
     var readerProfiles = new ReaderProfiles(configForProfiles, store, new Catalog(sources, false, ""));
     var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    var check = new PollState(now+900, now, now, null, null);
+    var vidaFilters = new SourceFilters(
+        UrlSegmentsExcluded: ["cine", "series", "television", "tv", "comics", "comic", "literatura", "ecommerce", "compras", "ofertas", "seleccion", "selecciones"]);
+    var vida = new NewsSource("vidaextra", "rss", "VidaExtra", "https://www.vidaextra.com/feedburner.xml", null, Filters: vidaFilters);
+    var plain = new NewsSource("plain", "rss", "Plain", "https://example.com/feed", null);
+    Assert(!SourceFilter.Allows(vida, new FeedMetadata([], "https://www.vidaextra.com/cine/pelicula")), "movie URL is excluded");
+    Assert(!SourceFilter.Allows(vida, new FeedMetadata([], "https://www.vidaextra.com/series/serie")), "series URL is excluded");
+    Assert(!SourceFilter.Allows(vida, new FeedMetadata([], "https://www.vidaextra.com/comics/comic")), "comic URL is excluded");
+    Assert(!SourceFilter.Allows(vida, new FeedMetadata([], "https://www.vidaextra.com/literatura/libro")), "literature URL is excluded");
+    Assert(SourceFilter.Allows(vida, new FeedMetadata([], "https://www.vidaextra.com/rpg/final-fantasy")), "RPG URL remains visible");
+    Assert(SourceFilter.Allows(vida, new FeedMetadata([], "https://www.vidaextra.com/industria/sony")), "industry URL remains visible");
+    Assert(SourceFilter.Allows(vida, new FeedMetadata([], "https://www.vidaextra.com/accion/saros-menciona-una-pelicula")), "movie mention in game section remains visible");
+    Assert(SourceFilter.Allows(plain, new FeedMetadata([], "https://example.com/cine/unchanged")), "unfiltered source remains unchanged");
+
+    var vidaStore = new NewsStore(Path.Combine(root, "vida.db"));
+    vidaStore.Initialize([vida]);
+    var vidaProfiles = new ReaderProfiles(configForProfiles, vidaStore, new Catalog([vida], false, ""));
+    Assert(vidaProfiles.Subscribe(user, ["vidaextra"]), "subscribe VidaExtra in the isolated fixture");
+    vidaStore.Finish("vidaextra", [
+        new Article(new string('a',64), "vidaextra", "VidaExtra", "rss", "Película", "https://www.vidaextra.com/cine/pelicula", now),
+        new Article(new string('b',64), "vidaextra", "VidaExtra", "rss", "Industria", "https://www.vidaextra.com/industria/sony", now+1)
+    ], check, null);
+    Assert(vidaStore.List(user, EditionName.Main, false, null).Items.Single().Url.Contains("/industria/"), "historical movie is filtered and industry remains");
+    vidaStore.SetNote(user, new string('a',64), "Historia conservada");
+    var withoutFilters = vida with { Filters = null };
+    var reopened = new NewsStore(Path.Combine(root, "vida.db"));
+    reopened.Initialize([withoutFilters]);
+    Assert(reopened.List(user, EditionName.Main, false, null).Items.Any(a => a.Url.Contains("/cine/")), "removing the source filter recovers the article");
+    Assert(reopened.GetState(user, new string('a',64))?.Note == "Historia conservada", "restored article retains its private state");
+
     var articles = Enumerable.Range(1, 80).Select(i => new Article(i.ToString("x64"), "game", "Games", "rss",
         "Story " + i, "https://www.eurogamer.es/story/" + i, now - i)).ToArray();
-    var check = new PollState(now+900, now, now, null, null);
     store.Finish("game", articles, check, null);
     store.Finish("politics", [new Article(new string('f',64), "politics", "Spain", "rss", "Politics",
         "https://www.europapress.es/story", now+1)], check, null);

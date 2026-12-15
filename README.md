@@ -6,8 +6,8 @@ A self-hosted newspaper-style reader for RSS and Steam announcements, opened at 
 
 | Container | Role | GHCR image |
 | --- | --- | --- |
-| `household-news-api` | ASP.NET Core 10 API, collector, and persistent SQLite data | `ghcr.io/david-h-afonso/household-news-api:0.7.0` |
-| `household-news-web` | Editorial reader assets and nginx proxy | `ghcr.io/david-h-afonso/household-news-web:0.7.0` |
+| `household-news-api` | ASP.NET Core 10 API, collector, and persistent SQLite data | `ghcr.io/david-h-afonso/household-news-api:0.7.1` |
+| `household-news-web` | Editorial reader assets and nginx proxy | `ghcr.io/david-h-afonso/household-news-web:0.7.1` |
 
 News has its own persistent volume and collector. For reading, Household Front **2.5.0 or later** mounts the reader at `/noticias` and forwards its existing access token on same-origin requests. The News API validates it with Household API `/auth/me`. The collector does not need Household to poll feeds. Keep the two News services on their dedicated network and join the existing `household-net` for the two application links. There is no shared database, JWT signing key, password file or additional login.
 

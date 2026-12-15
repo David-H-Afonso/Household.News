@@ -6,8 +6,8 @@ Lector autoalojado de RSS y anuncios de Steam con formato de periódico. Se abre
 
 | Contenedor | Función | Imagen de GHCR |
 | --- | --- | --- |
-| `household-news-api` | API ASP.NET Core 10, recolector y datos persistentes en SQLite | `ghcr.io/david-h-afonso/household-news-api:0.7.0` |
-| `household-news-web` | Recursos del lector editorial y proxy nginx | `ghcr.io/david-h-afonso/household-news-web:0.7.0` |
+| `household-news-api` | API ASP.NET Core 10, recolector y datos persistentes en SQLite | `ghcr.io/david-h-afonso/household-news-api:0.7.1` |
+| `household-news-web` | Recursos del lector editorial y proxy nginx | `ghcr.io/david-h-afonso/household-news-web:0.7.1` |
 
 El recolector y el volumen de Noticias son propios. **Household Front 2.5.0 o posterior** abre `/noticias` y usa el token de la sesión en peticiones al mismo dominio; la API de Noticias lo verifica con `/auth/me` de Household. La recolección sigue funcionando sin Household. Se usa una red propia para Noticias y `household-net` para comunicar ambas aplicaciones. No se comparte la base de Household ni su clave de firma, y no hay un segundo login.
 

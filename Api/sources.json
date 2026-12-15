@@ -18,6 +18,7 @@
   { "id": "nintendo-life", "kind": "rss", "name": "Nintendo Life", "url": "https://www.nintendolife.com/feeds/latest" },
   { "id": "nintendo-everything", "kind": "rss", "name": "Nintendo Everything", "url": "https://nintendoeverything.com/feed/" },
   { "id": "instant-gaming-news-es", "kind": "rss", "name": "Instant Gaming · Noticias", "url": "https://news.instant-gaming.com/es/rss.xml" },
+  { "id": "vandal", "kind": "rss", "name": "Vandal", "url": "https://vandal.elespanol.com/xml.cgi" },
   { "id": "steam-400", "kind": "steam", "name": "Portal", "appId": 400 },
   { "id": "steam-427520", "kind": "steam", "name": "Factorio", "appId": 427520 },
   { "id": "europapress-nacional", "kind": "rss", "name": "Europa Press · Nacional", "url": "https://www.europapress.es/rss/rss.aspx?ch=66", "edition": "espana" }

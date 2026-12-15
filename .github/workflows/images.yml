@@ -122,7 +122,12 @@ jobs:
           curl -fsS -X PUT -H 'Authorization: Bearer news-smoke-reader' -H 'X-Noticias-Client: 1' "$url/api/refresh?edition=espana" | python3 -c 'import json,sys; assert json.load(sys.stdin) == {"queued": False, "sources": []}'
           test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer invalid-smoke-token' "$url/rss.xml")" = 401
           test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer news-smoke-password-change' "$url/api/articles")" = 403
-          curl -fsS -H 'Authorization: Bearer news-smoke-reader' "$url/api/sources" | python3 -c 'import json,sys; from collections import Counter; assert Counter(row["edition"] for row in json.load(sys.stdin)) == {"portada": 5, "espana": 1}'
+          curl -fsS -H 'Authorization: Bearer news-smoke-reader' "$url/api/sources" | python3 -c '
+          import json, pathlib, sys
+          expected = {(row["id"], row.get("edition", "portada")) for row in json.loads(pathlib.Path("Api/sources.json").read_text(encoding="utf-8-sig"))}
+          actual = [(row["id"], row["edition"]) for row in json.load(sys.stdin)]
+          assert len(actual) == len(expected) and set(actual) == expected
+          '
           curl -fsS -H 'Authorization: Bearer news-smoke-reader' "$url/rss.xml" | python3 -c 'import sys,xml.etree.ElementTree as ET; assert ET.parse(sys.stdin).getroot().tag == "rss"'
           curl -fsS -H 'Authorization: Bearer news-smoke-reader' "$url/rss.xml?edition=espana" | python3 -c 'import sys,xml.etree.ElementTree as ET; assert "española" in ET.parse(sys.stdin).findtext("./channel/title")'
           bash tests/reader-regressions.sh

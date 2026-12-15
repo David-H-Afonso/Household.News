@@ -40,13 +40,67 @@ try
         .GetProperty("items")[0].GetProperty("read").GetBoolean(), "mobile unread reflected on next snapshot");
     var hidden = store.SetInterest(user, chosen.Id, "not-interested");
     Assert(hidden?.Interest == "not-interested" && hidden.SavedAt is not null && hidden.InterestUpdatedAt is not null
-        && hidden.Note == "Private note", "negative interest, timestamp and note retained");
+        && hidden.Note == "Private note" && hidden.ReadAt is not null, "negative interest marks read and retains the private note");
+    // Recreate the previous schema around an existing rating, then run startup migration.
+    using (var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={file}"))
+    {
+        db.Open();
+        using var migrationFixture = db.CreateCommand();
+        migrationFixture.CommandText = """
+            ALTER TABLE article_state DROP COLUMN interest_reasons;
+            ALTER TABLE article_state DROP COLUMN interest_other;
+            """;
+        migrationFixture.ExecuteNonQuery();
+    }
+    store.Initialize(sources);
+    Assert(store.GetState(user, chosen.Id) is { Interest: "not-interested", Note: "Private note", Reasons: null },
+        "preexisting rating and note survive schema upgrade");
+    Assert(store.SetReasons(other, chosen.Id, ["duplicate"], null) is null, "cannot write reasons without own negative rating");
+    Assert(store.SetReasons(user, chosen.Id, ["duplicate", "other"], "Same announcement")?.OtherReason == "Same announcement", "reasons saved");
+    var reopenedStore = new NewsStore(file);
+    reopenedStore.Initialize(sources);
+    var reread = reopenedStore.List(user, EditionName.Main, false, null, includeDismissed: true).Items[0];
+    Assert(reread.Reasons?.SequenceEqual(["duplicate", "other"]) == true && reread.OtherReason == "Same announcement",
+        "multiple reasons are visible on reload");
     Assert(store.List(user, EditionName.Main, false, null).Items.All(article => article.Id != chosen.Id), "hidden for this user");
     Assert(store.List(other, EditionName.Main, false, null).Items.Any(article => article.Id == chosen.Id), "other user can still see it");
     var visible = PhoneBoxBridge.Latest(store, user);
     Assert(PhoneBoxBridge.Open(store, user, slot) is null && visible.All(article => article.Id != chosen.Id), "hidden from PhoneBox");
     Assert(visible.Count == 72 && visible[^1].Id == articles[72].Id, "hidden article backfilled in chronological order");
     Assert(store.SetInterest(user, chosen.Id, null)?.Interest is null && store.List(user, EditionName.Main, false, null).Items.Any(article => article.Id == chosen.Id), "undo hidden");
+    Assert(store.GetState(user, chosen.Id) is { ReadAt: not null, Reasons: null }, "withdrawal preserves reading and clears reasons");
+    Assert(store.SetInterest(other, chosen.Id, "interested") is { ReadAt: not null, FirstOpenedAt: null },
+        "positive interest marks read without registering an open");
+    Assert(store.SetRead(other, chosen.Id, false)?.ReadAt is null, "explicit unread remains available after rating");
+
+    var rankingStore = new NewsStore(Path.Combine(root, "ranking.db"));
+    var rankingSources = new[] { sources[0], new NewsSource("publisher", "rss", "Publisher", "https://www.gematsu.com/feed", null) };
+    rankingStore.Initialize(rankingSources);
+    rankingStore.Finish("game", articles.Select(a => a with { Title = $"Guía para completar {a.Title}" }).ToArray(), check, null);
+    var coverage = articles.Take(35).Select((a, i) => a with
+    {
+        Id = (i + 300).ToString("x64"),
+        SourceId = "publisher",
+        Title = i < 2 ? new[] { "Studio reports record financial results", "Alcanza cinco millones de copias vendidas" }[i] : $"Headline {i}",
+        PublishedAt = now - 3600 - i,
+    }).ToArray();
+    rankingStore.Finish("publisher", coverage, check, null);
+    var rankingConfig = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+    {
+        ["News:PersonalizationUserId"] = user.ToString(),
+    }).Build();
+    using var ranking = new NewsRanking(rankingConfig, rankingStore, new Catalog(rankingSources, false, ""));
+    var first = ranking.List(user, true, true, null)!;
+    Assert(first.Items.Take(2).Select(a => a.Id).ToHashSet().SetEquals(coverage.Take(2).Select(a => a.Id)),
+        "industry and sales rank ahead of newer guides");
+    Assert(first.Items.Count(a => a.SourceId == "game") < 40, "ranking diversifies a chronological page dominated by one source");
+    var nextCursor = first.Next!;
+    rankingStore.SetRead(user, first.Items[^1].Id, true);
+    var second = ranking.List(user, true, true, nextCursor)!;
+    Assert(second.Items.Count == 40 && !second.Items.Select(a => a.Id).Intersect(first.Items.Select(a => a.Id)).Any(),
+        "snapshot pagination remains stable after rating the boundary article");
+    Assert(ranking.List(other, true, true, nextCursor) is null, "snapshot belongs to its account");
+    Console.WriteLine("News: ratings, read state, reasons, ranking and snapshot pagination passed.");
     Assert(PhoneBoxBridge.Open(store, user, -1) is null && PhoneBoxBridge.Open(store, user, 0x10000000) is null, "invalid slots rejected");
 
     var local = new[] { "http://127.0.0.1/admin", "http://127.0.0.1./admin", "https://house.local/",

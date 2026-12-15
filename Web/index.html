@@ -42,6 +42,10 @@
           <button id="news-spain" type="button" aria-pressed="false">Actualidad española</button>
         </nav>
         <div class="toolbar-actions">
+          <select id="news-order" class="news-order" aria-label="Orden de los titulares">
+            <option value="personal">Para ti</option>
+            <option value="recent">Más recientes</option>
+          </select>
           <button id="unread" type="button" aria-pressed="false">Sin leer</button>
           <button id="refresh" type="button" class="refresh" aria-describedby="refresh-info">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 8.5A8 8 0 0 0 5 7L3.5 10m0 0V5m0 5h5M4.5 15.5A8 8 0 0 0 19 17l1.5-3m0 0v5m0-5h-5"/></svg>
@@ -87,6 +91,30 @@
           <button id="save-note" type="submit">Guardar nota</button>
         </div>
       </form>
+    </dialog>
+    <dialog id="negative-feedback" class="notebook negative-feedback" aria-labelledby="negative-title" aria-describedby="negative-hint">
+      <button id="negative-x" class="negative-x" type="button" aria-label="Cerrar" autofocus>×</button>
+      <h2 id="negative-title">¿Por qué no te interesa?</h2>
+      <p id="negative-hint">Selecciona tantos motivos como quieras</p>
+      <fieldset id="negative-reasons" aria-label="Motivos">
+        <label><input type="checkbox" value="duplicate"> Noticia duplicada</label>
+        <label><input type="checkbox" value="game"> No me interesa el juego</label>
+        <label><input type="checkbox" value="topic"> No me interesa la temática</label>
+        <label><input type="checkbox" value="filler"> Contenido de relleno</label>
+        <label><input type="checkbox" value="clickbait"> Clickbait</label>
+        <label><input type="checkbox" value="irrelevant"> Noticia poco relevante</label>
+        <label><input type="checkbox" value="old"> Información antigua</label>
+        <label><input type="checkbox" value="source"> Demasiadas noticias de este medio</label>
+        <label><input type="checkbox" value="other"> Otros</label>
+        <label id="negative-other-label" hidden>Cuéntanos más (opcional)
+          <textarea id="negative-other" maxlength="500" rows="2"></textarea>
+        </label>
+      </fieldset>
+      <p id="negative-status" role="status"></p>
+      <div class="note-actions">
+        <button id="negative-remove" type="button">Retirar valoración</button>
+        <button id="negative-close" type="button">Cerrar</button>
+      </div>
     </dialog>
   </template>
 </body>

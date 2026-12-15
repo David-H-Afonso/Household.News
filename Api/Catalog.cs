@@ -23,7 +23,12 @@ public sealed record Catalog(IReadOnlyList<NewsSource> Sources, bool Collect, st
         "www.eurogamer.es", "www.gamingonlinux.com", "www.factorio.com", "www.muylinux.com",
         "www.nintenderos.com", "www.xataka.com", "www.wowhead.com", "www.gematsu.com", "fitgirl-repacks.site",
         "feeds.elpais.com", "www.europapress.es", "www.eldiario.es", "www.20minutos.es", "e00-elmundo.uecdn.es", "www.abc.es",
-        "store.steampowered.com"
+        "store.steampowered.com",
+        "www.vidaextra.com", "www.anaitgames.com", "www.3djuegos.com", "www.gamesindustry.biz",
+        "www.videogameschronicle.com", "www.dsogaming.com", "www.digitalfoundry.net", "www.gamedeveloper.com",
+        "automaton-media.com", "insider-gaming.com", "www.pcgamer.com", "www.rpgsite.net",
+        "www.eurogamer.net", "www.rockpapershotgun.com", "www.nintendolife.com", "nintendoeverything.com",
+        "news.instant-gaming.com"
     };
 
     public static Catalog Load(IConfiguration config)

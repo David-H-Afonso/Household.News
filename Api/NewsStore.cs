@@ -1,13 +1,16 @@
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
 namespace Household.News;
 
 public sealed record Article(string Id, string SourceId, string Source, string Kind, string Title, string Url,
     long? PublishedAt, string? ImageUrl = null, long? ReadAt = null, long? SavedAt = null,
-    string? Interest = null, string? Note = null, string? CoverUrl = null, string? HeroUrl = null);
+    string? Interest = null, string? Note = null, string? CoverUrl = null, string? HeroUrl = null,
+    string[]? Reasons = null, string? OtherReason = null);
 public sealed record ArticlePage(IReadOnlyList<Article> Items, string? Next);
 public sealed record ArticleState(long? ReadAt, long? SavedAt, string? Interest, string? Note,
-    long? FirstOpenedAt = null, long? LastOpenedAt = null, long? InterestUpdatedAt = null);
+    long? FirstOpenedAt = null, long? LastOpenedAt = null, long? InterestUpdatedAt = null,
+    string[]? Reasons = null, string? OtherReason = null);
 public sealed record FeedStatus(string Id, string Name, string Kind, string Edition, long? CheckedAt, long? LastSuccessAt, string? Error);
 public sealed record PollState(long NextAt, long? CheckedAt, long? LastSuccessAt, string? ETag, string? LastModified, bool RateLimited = false);
 
@@ -73,6 +76,16 @@ public sealed class NewsStore(string path)
                 ALTER TABLE article_state ADD COLUMN first_opened_at INTEGER;
                 ALTER TABLE article_state ADD COLUMN last_opened_at INTEGER;
                 ALTER TABLE article_state ADD COLUMN interest_updated_at INTEGER;
+                """;
+            schema.ExecuteNonQuery();
+        }
+
+        schema.CommandText = "SELECT count(*) FROM pragma_table_info('article_state') WHERE name='interest_reasons'";
+        if ((long)schema.ExecuteScalar()! == 0)
+        {
+            schema.CommandText = """
+                ALTER TABLE article_state ADD COLUMN interest_reasons TEXT;
+                ALTER TABLE article_state ADD COLUMN interest_other TEXT;
                 """;
             schema.ExecuteNonQuery();
         }
@@ -264,17 +277,17 @@ public sealed class NewsStore(string path)
         return written;
     }
 
-    public ArticlePage List(Guid user, string edition, bool unread, string? before)
+    public ArticlePage List(Guid user, string edition, bool unread, string? before, bool includeDismissed = false, int pageSize = PageSize)
     {
         using var db = Open();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
             SELECT a.id,a.source_id,s.name,s.kind,a.title,a.url,a.published_at,a.image_url,
-                state.read_at,state.saved_at,state.interest,state.note
+                state.read_at,state.saved_at,state.interest,state.note,state.interest_reasons,state.interest_other
             FROM articles a JOIN sources s ON s.id=a.source_id
             LEFT JOIN article_state state ON state.article_id=a.id AND state.user_id=$user WHERE s.active=1 AND s.edition=$edition
             AND ($unread=0 OR state.read_at IS NULL)
-            AND (state.interest IS NULL OR state.interest <> 'not-interested')
+            AND ($includeDismissed=1 OR state.interest IS NULL OR state.interest <> 'not-interested')
             AND ($before IS NULL OR (COALESCE(a.published_at,-1), a.id) <
                 (SELECT COALESCE(prior.published_at,-1), prior.id FROM articles prior
                     JOIN sources previous ON previous.id=prior.source_id WHERE prior.id=$before AND previous.edition=$edition))
@@ -283,22 +296,85 @@ public sealed class NewsStore(string path)
         cmd.Parameters.AddWithValue("$user", user.ToString("D"));
         cmd.Parameters.AddWithValue("$edition", edition);
         cmd.Parameters.AddWithValue("$unread", unread ? 1 : 0);
+        cmd.Parameters.AddWithValue("$includeDismissed", includeDismissed ? 1 : 0);
         cmd.Parameters.AddWithValue("$before", Value(before));
-        cmd.Parameters.AddWithValue("$limit", PageSize + 1);
+        cmd.Parameters.AddWithValue("$limit", pageSize + 1);
+        var items = ReadArticles(cmd);
+        return items.Count > pageSize ? new ArticlePage(items.Take(pageSize).ToArray(), items[pageSize - 1].Id) : new ArticlePage(items, null);
+    }
+
+    internal List<Article> ReadRanked(Guid user, string[] ids, bool unread, bool includeDismissed, int limit)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            SELECT a.id,a.source_id,s.name,s.kind,a.title,a.url,a.published_at,a.image_url,
+                state.read_at,state.saved_at,state.interest,state.note,state.interest_reasons,state.interest_other
+            FROM json_each($ids) ranked JOIN articles a ON a.id=ranked.value
+            JOIN sources s ON s.id=a.source_id AND s.active=1
+            LEFT JOIN article_state state ON state.article_id=a.id AND state.user_id=$user
+            WHERE ($unread=0 OR state.read_at IS NULL)
+            AND ($includeDismissed=1 OR state.interest IS NULL OR state.interest <> 'not-interested')
+            ORDER BY ranked.key LIMIT $limit
+            """;
+        cmd.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
+        cmd.Parameters.AddWithValue("$user", user.ToString("D"));
+        cmd.Parameters.AddWithValue("$unread", unread ? 1 : 0);
+        cmd.Parameters.AddWithValue("$includeDismissed", includeDismissed ? 1 : 0);
+        cmd.Parameters.AddWithValue("$limit", limit);
+        return ReadArticles(cmd);
+    }
+
+    private static List<Article> ReadArticles(SqliteCommand cmd)
+    {
         using var rows = cmd.ExecuteReader();
         var items = new List<Article>();
         while (rows.Read())
             items.Add(new Article(rows.GetString(0), rows.GetString(1), rows.GetString(2), rows.GetString(3),
                 rows.GetString(4), rows.GetString(5), Number(rows, 6), Text(rows, 7), Number(rows, 8),
-                Number(rows, 9), Text(rows, 10), Text(rows, 11)));
-        return items.Count > PageSize ? new ArticlePage(items.Take(PageSize).ToArray(), items[PageSize-1].Id) : new ArticlePage(items, null);
+                Number(rows, 9), Text(rows, 10), Text(rows, 11),
+                Reasons: ReadReasons(rows, 12), OtherReason: Text(rows, 13)));
+        return items;
     }
 
     public ArticleState? SetRead(Guid user, string id, bool read) => WriteState(user, id, "reading", read: read);
     public ArticleState? RecordOpen(Guid user, string id) => WriteState(user, id, "opening", read: true);
     public ArticleState? SetSaved(Guid user, string id, bool saved) => WriteState(user, id, "saved", saved: saved);
-    public ArticleState? SetInterest(Guid user, string id, string? interest) => WriteState(user, id, "interest", interest: interest);
+    public ArticleState? SetInterest(Guid user, string id, string? interest) =>
+        WriteState(user, id, "interest", read: interest is not null, interest: interest);
     public ArticleState? SetNote(Guid user, string id, string? note) => WriteState(user, id, "note", note: note);
+
+    public ArticleState? GetState(Guid user, string id)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            SELECT s.read_at,s.saved_at,s.interest,s.note,s.first_opened_at,s.last_opened_at,
+                s.interest_updated_at,s.interest_reasons,s.interest_other
+            FROM articles a LEFT JOIN article_state s ON s.article_id=a.id AND s.user_id=$user WHERE a.id=$id
+            """;
+        cmd.Parameters.AddWithValue("$user", user.ToString("D"));
+        cmd.Parameters.AddWithValue("$id", id);
+        using var row = cmd.ExecuteReader();
+        return ReadState(row);
+    }
+
+    public ArticleState? SetReasons(Guid user, string id, string[] reasons, string? other)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            UPDATE article_state SET interest_reasons=$reasons, interest_other=$other
+            WHERE user_id=$user AND article_id=$id AND interest='not-interested'
+            RETURNING read_at,saved_at,interest,note,first_opened_at,last_opened_at,interest_updated_at,interest_reasons,interest_other
+            """;
+        cmd.Parameters.AddWithValue("$user", user.ToString("D"));
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$reasons", JsonSerializer.Serialize(reasons));
+        cmd.Parameters.AddWithValue("$other", Value(other));
+        using var row = cmd.ExecuteReader();
+        return ReadState(row);
+    }
 
     private ArticleState? WriteState(Guid user, string id, string field, bool read = false, bool saved = false,
         string? interest = null, string? note = null)
@@ -309,17 +385,22 @@ public sealed class NewsStore(string path)
             INSERT INTO article_state(user_id,article_id,read_at,saved_at,interest,note,first_opened_at,last_opened_at,interest_updated_at)
             SELECT $user,a.id,$read,$saved,$interest,$note,$opened,$opened,$interestAt FROM articles a WHERE a.id=$id
             ON CONFLICT(user_id,article_id) DO UPDATE SET
-                read_at=CASE WHEN $field NOT IN ('reading','opening') THEN article_state.read_at
+                read_at=CASE WHEN $field='interest' THEN COALESCE(article_state.read_at,excluded.read_at)
+                    WHEN $field NOT IN ('reading','opening') THEN article_state.read_at
                     WHEN excluded.read_at IS NULL THEN NULL ELSE COALESCE(article_state.read_at,excluded.read_at) END,
                 saved_at=CASE WHEN $field='saved' AND excluded.saved_at IS NULL THEN NULL
                     ELSE COALESCE(article_state.saved_at,excluded.saved_at) END,
                 interest=CASE WHEN $field='interest' THEN excluded.interest ELSE article_state.interest END,
+                interest_reasons=CASE WHEN $field='interest' AND excluded.interest IS NOT 'not-interested'
+                    THEN NULL ELSE article_state.interest_reasons END,
+                interest_other=CASE WHEN $field='interest' AND excluded.interest IS NOT 'not-interested'
+                    THEN NULL ELSE article_state.interest_other END,
                 note=CASE WHEN $field='note' THEN excluded.note ELSE article_state.note END,
                 first_opened_at=COALESCE(article_state.first_opened_at,excluded.first_opened_at),
                 last_opened_at=COALESCE(excluded.last_opened_at,article_state.last_opened_at),
                 interest_updated_at=CASE WHEN $field='interest' AND article_state.interest IS NOT excluded.interest
                     THEN excluded.interest_updated_at ELSE article_state.interest_updated_at END
-            RETURNING read_at,saved_at,interest,note,first_opened_at,last_opened_at,interest_updated_at
+            RETURNING read_at,saved_at,interest,note,first_opened_at,last_opened_at,interest_updated_at,interest_reasons,interest_other
             """;
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         cmd.Parameters.AddWithValue("$user", user.ToString("D"));
@@ -332,9 +413,15 @@ public sealed class NewsStore(string path)
         cmd.Parameters.AddWithValue("$opened", Value(field == "opening" ? now : (long?)null));
         cmd.Parameters.AddWithValue("$interestAt", Value(field == "interest" ? now : (long?)null));
         using var row = cmd.ExecuteReader();
-        return row.Read() ? new ArticleState(Number(row, 0), Number(row, 1), Text(row, 2), Text(row, 3),
-            Number(row, 4), Number(row, 5), Number(row, 6)) : null;
+        return ReadState(row);
     }
+
+    private static ArticleState? ReadState(SqliteDataReader row) =>
+        row.Read() ? new ArticleState(Number(row, 0), Number(row, 1), Text(row, 2), Text(row, 3),
+            Number(row, 4), Number(row, 5), Number(row, 6), ReadReasons(row, 7), Text(row, 8)) : null;
+
+    private static string[]? ReadReasons(SqliteDataReader row, int field) =>
+        Text(row, field) is { } json ? JsonSerializer.Deserialize<string[]>(json) : null;
 
     private SqliteConnection Open()
     {

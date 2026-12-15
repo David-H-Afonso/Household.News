@@ -1,0 +1,13 @@
+# Actualizar Household Noticias a 0.7.0
+
+- **Para ti** reordena los 400 titulares más recientes de la portada; el archivo anterior continúa en orden cronológico. Reduce la concentración por fuente y retrasa coberturas con el mismo título normalizado o enlace exacto. Los artículos siguen accesibles. **Más recientes** conserva la cronología. Actualidad española, el RSS personal y PhoneBox conservan su orden.
+- En el servicio `household-news-api`, configura `News__PersonalizationUserId` con el UUID verificado de la cuenta que solicitó las preferencias temáticas. Sin ese ajuste se aplica actualidad y diversidad, sin asignar las preferencias a otra cuenta. Las reglas bilingües y los pesos están en `Api/NewsRanking.cs`.
+- La migración solo añade `interest_reasons` e `interest_other` a `article_state`. Valorar marca como leída la noticia; retirar la valoración conserva la lectura. Los motivos se editan desde **No me interesa** en la lista completa.
+
+## Aplicación en CasaOS
+
+1. Identifica los digests publicados por el mismo commit para API y web; conserva las referencias activas y una copia privada del Compose y del catálogo. Haz una copia SQLite *online* del fichero de Noticias (incluye WAL) y comprueba `PRAGMA integrity_check` en ella.
+2. Con el operador autorizado, modifica solo `household-news-api` y `household-news-web` en el Compose gestionado de Household: usa los dos digests confirmados, conserva mounts y redes, y configura el UUID del titular. Valida el Compose y recrea solo esos dos servicios con `docker compose up -d --no-deps household-news-api household-news-web` desde el proyecto activo. `prepare_compose.py` es para instalaciones nuevas de dos servicios.
+3. Comprueba los digests en ejecución, `/healthz`, `/noticias/` con sesión, y `dotnet Household.News.dll catalog-check` dentro de la API. Comprueba ambos modos y que una valoración permite releer los motivos en otra sesión.
+4. Aplica el catálogo candidato por el mecanismo existente de exclusión de escrituras: compara el SHA-256 base bajo el bloqueo y no reemplaces el fichero si diverge. Integra los IDs del ejemplo sin reemplazar el catálogo privado con `Api/sources.json`. Verifica el SHA-256 cargado y el estado de cada RSS tras el primer ciclo. VidaExtra se admite por HTTPS en la nueva API, pero su alta y recolección quedan pendientes; no reutilices una imagen preparada anteriormente para ese trámite.
+5. Si necesitas revertir, restaura las referencias de los dos servicios y el catálogo anterior bajo el mismo bloqueo. La migración es aditiva: conserva la base actual si está íntegra para no perder la actividad posterior a la copia. Usa la copia verificada solo si hay daño o incompatibilidad comprobada, con el recolector detenido.

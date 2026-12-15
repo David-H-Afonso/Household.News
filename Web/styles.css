@@ -223,6 +223,16 @@ svg { display: block; inline-size: 1.25rem; block-size: 1.25rem; fill: none; str
 
 .notebook { inline-size: min(calc(100% - 1.5rem), 32rem); max-block-size: calc(100dvh - 1.5rem); padding: clamp(1.25rem, 4vw, 2rem); color: var(--ink); background: var(--sheet); border: 1px solid var(--rule); border-block-start: 5px solid var(--red); }
 .notebook::backdrop { background: #201820b8; }
+.negative-feedback { position: fixed; inset: 0; margin: auto; inline-size: min(calc(100% - 1.5rem), 29rem); overflow: auto; }
+.negative-feedback h2 { padding-inline-end: 2rem; }
+.negative-x { position: absolute; inset: .6rem .65rem auto auto; min-width: 2rem; min-height: 2rem; font-size: 1.25rem; }
+.negative-feedback fieldset { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
+.negative-feedback fieldset label { padding-block: .2rem; font-weight: 500; }
+.negative-feedback fieldset label[hidden] { display: none; }
+.negative-feedback input { accent-color: var(--red); }
+.notebook.negative-feedback textarea { min-block-size: 3rem; }
+.toolbar-actions { flex-wrap: wrap; }
+.news-order { max-inline-size: 100%; color: var(--ink); background: var(--sheet); border: 1px solid var(--rule); padding: .45rem; }
 .notebook h2 { margin: 0; font: 700 clamp(1.65rem, 5vw, 2.5rem)/1.05 var(--serif); letter-spacing: -.04em; }
 .notebook-section { margin: 0 0 .32rem; font-size: .73rem; font-weight: 800; letter-spacing: .15em; color: var(--red); text-transform: uppercase; }
 .note-story { margin: .55rem 0 1.05rem; font-weight: 700; color: var(--soft-ink); overflow-wrap: anywhere; }

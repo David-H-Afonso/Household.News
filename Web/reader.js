@@ -168,12 +168,19 @@ export async function mountReader(host, { request, install, standalone = false }
   const games = select('news-games');
   const spain = select('news-spain');
   const unreadButton = select('unread');
+  const order = select('news-order');
+  try { order.value = localStorage.getItem('household-news-order') === 'recent' ? 'recent' : 'personal'; } catch { /* Optional preference. */ }
   const more = select('more');
   const refresh = select('refresh');
   const refreshLabel = select('refresh-label');
   const refreshInfo = select('refresh-info');
   const rss = select('rss');
   const notebook = select('notebook');
+  const negative = select('negative-feedback');
+  const reasons = select('negative-reasons');
+  const otherReason = select('negative-other');
+  const negativeStatus = select('negative-status');
+  const removeRating = select('negative-remove');
   const noteText = select('note');
   const noteSave = select('save-note');
   const noteError = select('note-error');
@@ -191,6 +198,7 @@ export async function mountReader(host, { request, install, standalone = false }
   let lastHidden = null;
   let undoingHidden = false;
   let loadingList = false;
+  const listed = new Set();
 
   const now = new Date();
   select('edition').dateTime = now.toISOString();
@@ -229,6 +237,111 @@ export async function mountReader(host, { request, install, standalone = false }
     notebook.showModal();
     noteText.focus();
   }
+
+  let feedbackSession;
+  const reasonOptions = [...reasons.querySelectorAll('input')];
+  const showOther = () => { select('negative-other-label').hidden = !reasonOptions.at(-1).checked; };
+
+  function flushReasons(session) {
+    clearTimeout(session.timer);
+    if (!session.pending) return session.queue;
+    const body = session.pending;
+    session.pending = null;
+    session.queue = session.queue.then(async () => {
+      try {
+        negativeStatus.textContent = 'Guardando…';
+        const state = await request(`/api/articles/${encodeURIComponent(session.item.id)}/interest-reasons`, {
+          method: 'PUT', body, keepalive: true,
+        });
+        session.item.reasons = state.reasons;
+        session.item.otherReason = state.otherReason;
+        session.failed = null;
+        negativeStatus.textContent = '';
+      } catch {
+        session.failed = body;
+        negativeStatus.textContent = 'No se pudieron guardar los motivos. Cierra de nuevo para reintentar.';
+      }
+    });
+    return session.queue;
+  }
+
+  function changeReasons(delay) {
+    const session = feedbackSession;
+    if (!session || session.closing) return;
+    const selected = reasonOptions.filter(option => option.checked).map(option => option.value);
+    session.pending = { reasons: selected, other: selected.includes('other') ? otherReason.value : null };
+    clearTimeout(session.timer);
+    if (delay) session.timer = setTimeout(() => flushReasons(session), delay);
+    else void flushReasons(session);
+  }
+
+  async function closeFeedback() {
+    const session = feedbackSession;
+    if (!session || session.closing) return;
+    session.closing = true;
+    reasons.disabled = true;
+    removeRating.disabled = true;
+    await session.initial;
+    session.pending ??= session.failed;
+    await flushReasons(session);
+    if (session.failed) {
+      session.closing = false;
+      reasons.disabled = false;
+      removeRating.disabled = false;
+      return;
+    }
+    negative.close();
+  }
+
+  function openFeedback(item, anchor, fallback, update) {
+    const session = { item, anchor, fallback, update, queue: Promise.resolve() };
+    feedbackSession = session;
+    reasonOptions.forEach(option => { option.checked = item.reasons?.includes(option.value) ?? false; });
+    otherReason.value = item.otherReason ?? '';
+    showOther();
+    const alreadyRated = item.interest === 'not-interested';
+    negativeStatus.textContent = alreadyRated ? '' : 'Guardando valoración…';
+    reasons.disabled = removeRating.disabled = !alreadyRated;
+    negative.showModal();
+    session.initial = alreadyRated ? Promise.resolve() : update('interest', { interest: 'not-interested' }, '', negativeStatus)
+      .then(saved => {
+        if (saved) negativeStatus.textContent = '';
+        const ready = item.interest === 'not-interested' && !session.closing;
+        reasons.disabled = removeRating.disabled = !ready;
+      });
+  }
+
+  reasons.addEventListener('change', event => {
+    if (event.target === otherReason) return;
+    showOther();
+    changeReasons(0);
+  });
+  otherReason.addEventListener('input', () => changeReasons(400));
+  for (const id of ['negative-x', 'negative-close']) select(id).addEventListener('click', () => void closeFeedback());
+  negative.addEventListener('cancel', event => { event.preventDefault(); void closeFeedback(); });
+  negative.addEventListener('click', event => {
+    if (event.target !== negative) return;
+    const bounds = negative.getBoundingClientRect();
+    if (event.clientX < bounds.left || event.clientX > bounds.right ||
+        event.clientY < bounds.top || event.clientY > bounds.bottom) void closeFeedback();
+  });
+  negative.addEventListener('close', () => {
+    const session = feedbackSession;
+    feedbackSession = null;
+    if (session) (session.anchor.isConnected ? session.anchor : session.fallback).focus();
+  });
+  removeRating.addEventListener('click', async () => {
+    const session = feedbackSession;
+    if (!session || session.closing) return;
+    session.closing = true;
+    reasons.disabled = removeRating.disabled = true;
+    await flushReasons(session);
+    if (await session.update('interest', { interest: null }, 'Se quitó la marca de interés.', negativeStatus)) negative.close();
+    else {
+      session.closing = false;
+      reasons.disabled = removeRating.disabled = false;
+    }
+  });
 
   function story(item, eager, featured) {
     const storyEdition = edition;
@@ -289,6 +402,12 @@ export async function mountReader(host, { request, install, standalone = false }
       if (writing) return false;
       writing = true;
       controls.setAttribute('aria-busy', 'true');
+      const previous = { interest: item.interest, readAt: item.readAt };
+      if (kind === 'interest') {
+        item.interest = body.interest;
+        if (body.interest) item.readAt ??= Math.floor(Date.now() / 1000);
+        renderState();
+      }
       try {
         const state = await request(`/api/articles/${encodeURIComponent(item.id)}/${kind}`, {
           method: 'PUT', body, signal: lifetime.signal, keepalive: kind === 'opened',
@@ -297,13 +416,13 @@ export async function mountReader(host, { request, install, standalone = false }
         renderState();
         const hidden = item.interest === 'not-interested';
         if (kind === 'interest' && hidden) {
-          lastHidden = { id: item.id, edition: storyEdition };
+          lastHidden = { id: item.id, edition: storyEdition, row, update };
           undoHidden.hidden = false;
         } else if (kind === 'interest' && lastHidden?.id === item.id) {
           lastHidden = null;
           undoHidden.hidden = true;
         }
-        if (!hidden && unread && item.readAt != null && row.isConnected) {
+        if (unread && item.readAt != null && row.isConnected) {
           const target = row.nextElementSibling?.querySelector('a,button') ?? unreadButton;
           if (row.contains(root.activeElement)) target.focus();
           row.remove();
@@ -312,6 +431,20 @@ export async function mountReader(host, { request, install, standalone = false }
         status.textContent = message;
         return true;
       } catch {
+        if (kind === 'interest' && !lifetime.signal.aborted) {
+          Object.assign(item, previous);
+          renderState();
+          try {
+            const state = await request(`/api/articles/${encodeURIComponent(item.id)}/state`, { signal: lifetime.signal });
+            Object.assign(item, state);
+            renderState();
+            if (unread && item.readAt != null && row.isConnected) {
+              if (row.contains(root.activeElement)) unreadButton.focus();
+              row.remove();
+              showCount();
+            }
+          } catch { /* The last confirmed view remains available. */ }
+        }
         if (!lifetime.signal.aborted) errorTarget.textContent = 'No se pudo guardar el cambio. Inténtalo de nuevo.';
         return false;
       } finally {
@@ -351,8 +484,7 @@ export async function mountReader(host, { request, install, standalone = false }
       void update('interest', { interest }, interest ? 'Guardada: me interesa.' : 'Se quitó la marca de interés.');
     });
     notInterested.addEventListener('click', () => {
-      const interest = item.interest === 'not-interested' ? null : 'not-interested';
-      void update('interest', { interest }, interest ? '' : 'Se quitó la marca de interés.');
+      if (!writing) openFeedback(item, notInterested, unreadButton, update);
     });
     bookmark.addEventListener('click', () => {
       const saved = item.savedAt == null;
@@ -374,7 +506,8 @@ export async function mountReader(host, { request, install, standalone = false }
     const task = new AbortController();
     runningList = task;
     const signal = AbortSignal.any([lifetime.signal, task.signal]);
-    const query = new URLSearchParams({ edition, unread: String(unread) });
+    const query = new URLSearchParams({ edition, unread: String(unread), includeDismissed: 'true' });
+    if (edition === 'portada') query.set('order', order.value);
     if (append && cursor) query.set('before', cursor);
     loadingList = true;
     controlsReady();
@@ -382,8 +515,13 @@ export async function mountReader(host, { request, install, standalone = false }
     try {
       const page = await request(`/api/articles?${query}`, { signal });
       if (signal.aborted) return false;
-      if (!append) articles.replaceChildren();
-      articles.append(...page.items.map((item, index) => story(item, !append && index < 4, !append && page.items.length >= 4 && index === 0)));
+      if (!append) {
+        articles.replaceChildren();
+        listed.clear();
+      }
+      const incoming = page.items.filter(item => !listed.has(item.id));
+      incoming.forEach(item => listed.add(item.id));
+      articles.append(...incoming.map((item, index) => story(item, !append && index < 4, !append && incoming.length >= 4 && index === 0)));
       cursor = page.next;
       showCount();
       if (!manual) status.textContent = '';
@@ -400,6 +538,7 @@ export async function mountReader(host, { request, install, standalone = false }
   }
 
   function showEdition() {
+    order.hidden = edition !== 'portada';
     games.setAttribute('aria-pressed', String(edition === 'portada'));
     spain.setAttribute('aria-pressed', String(edition === 'espana'));
     select('timeline-title').textContent = edition === 'espana' ? 'Política y actualidad española' : 'Últimas noticias';
@@ -493,6 +632,11 @@ export async function mountReader(host, { request, install, standalone = false }
     undoingHidden = true;
     undoHidden.setAttribute('aria-disabled', 'true');
     try {
+      if (previous.row.isConnected) {
+        const saved = await previous.update('interest', { interest: null }, 'Noticia recuperada.');
+        if (saved && document.activeElement) (previous.row.querySelector('a') ?? unreadButton).focus();
+        return;
+      }
       await request(`/api/articles/${encodeURIComponent(previous.id)}/interest`, {
         method: 'PUT', body: { interest: null }, signal: lifetime.signal,
       });
@@ -502,7 +646,7 @@ export async function mountReader(host, { request, install, standalone = false }
         undoHidden.hidden = true;
         if (returnFocus) unreadButton.focus();
       }
-      if (edition === previous.edition) await load();
+      if (edition === previous.edition && !unread) await load();
       status.textContent = 'Noticia recuperada.';
     } catch {
       if (!lifetime.signal.aborted) status.textContent = 'No se pudo recuperar la noticia. Inténtalo de nuevo.';
@@ -562,6 +706,10 @@ export async function mountReader(host, { request, install, standalone = false }
     unreadButton.setAttribute('aria-pressed', String(unread));
     reloadEdition();
   });
+  order.addEventListener('change', () => {
+    try { localStorage.setItem('household-news-order', order.value); } catch { /* Still usable for this visit. */ }
+    reloadEdition();
+  });
   refresh.addEventListener('click', () => { void refreshEdition(); });
   more.addEventListener('click', () => { void load(true); });
   showEdition();
@@ -569,6 +717,7 @@ export async function mountReader(host, { request, install, standalone = false }
   void loadSources();
 
   return () => {
+    if (feedbackSession) void flushReasons(feedbackSession);
     lifetime.abort();
     if (notebook.open) notebook.close();
     root.replaceChildren();

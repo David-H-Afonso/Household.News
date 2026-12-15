@@ -6,8 +6,8 @@ A self-hosted newspaper-style reader for RSS and Steam announcements, opened at 
 
 | Container | Role | GHCR image |
 | --- | --- | --- |
-| `household-news-api` | ASP.NET Core 10 API, collector, and persistent SQLite data | `ghcr.io/david-h-afonso/household-news-api:0.4.0` |
-| `household-news-web` | Editorial reader assets and nginx proxy | `ghcr.io/david-h-afonso/household-news-web:0.4.0` |
+| `household-news-api` | ASP.NET Core 10 API, collector, and persistent SQLite data | `ghcr.io/david-h-afonso/household-news-api:0.7.0` |
+| `household-news-web` | Editorial reader assets and nginx proxy | `ghcr.io/david-h-afonso/household-news-web:0.7.0` |
 
 News has its own persistent volume and collector. For reading, Household Front **2.5.0 or later** mounts the reader at `/noticias` and forwards its existing access token on same-origin requests. The News API validates it with Household API `/auth/me`. The collector does not need Household to poll feeds. Keep the two News services on their dedicated network and join the existing `household-net` for the two application links. There is no shared database, JWT signing key, password file or additional login.
 
@@ -44,4 +44,4 @@ Validate the old and new Compose and back up the News SQLite database before upd
 
 ## Future review and filters
 
-Add a review view for saved articles, interested and not interested, notes, source and date. The reader records article IDs, bookmark dates, interest and notes per account. Chronological ordering and the unread filter remain; articles marked not interested stay in SQLite but are excluded from the active list.
+A dedicated review view is still pending. Ratings mark articles as read; dismissed articles remain editable in the full web list. Feedback reasons are private and separate from notes. For You diversifies the gaming front page; Most Recent keeps chronological order. See [the upgrade instructions](casaos/news-0.7.0.md) for per-account topical preferences and production rollout.

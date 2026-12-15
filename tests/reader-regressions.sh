@@ -16,10 +16,15 @@ curl -fsS "${auth[@]}" -X PUT "$article/opened" \
 curl -fsS "${auth[@]}" -X PUT -H 'Content-Type: application/json' -d '{"read":false}' "$article/reading" \
   | python3 -c 'import json,sys; x=json.load(sys.stdin); assert x["readAt"] is None and x["firstOpenedAt"] and x["lastOpenedAt"]'
 curl -fsS "${auth[@]}" -X PUT -H 'Content-Type: application/json' -d '{"interest":"not-interested"}' "$article/interest" \
-  | python3 -c 'import json,sys; x=json.load(sys.stdin); assert x["interest"] == "not-interested" and x["interestUpdatedAt"] and x["savedAt"]'
+  | python3 -c 'import json,sys; x=json.load(sys.stdin); assert x["interest"] == "not-interested" and x["interestUpdatedAt"] and x["savedAt"] and x["readAt"]'
+curl -fsS "${auth[@]}" -X PUT -H 'Content-Type: application/json' \
+  -d '{"reasons":["duplicate","other"],"other":"Same event"}' "$article/interest-reasons" \
+  | python3 -c 'import json,sys; x=json.load(sys.stdin); assert x["reasons"] == ["duplicate","other"] and x["otherReason"] == "Same event"'
+test "$(curl -sS -o /dev/null -w '%{http_code}' "${auth[@]}" -X PUT -H 'Content-Type: application/json' \
+  -d '{"reasons":["unknown"]}' "$article/interest-reasons")" = 400
 curl -fsS "${auth[@]}" "$base/articles" | python3 -c 'import json,sys; assert not json.load(sys.stdin)["items"]'
 curl -fsS "${auth[@]}" -X PUT -H 'Content-Type: application/json' -d '{"interest":null}' "$article/interest" \
-  | python3 -c 'import json,sys; assert json.load(sys.stdin)["interest"] is None'
+  | python3 -c 'import json,sys; x=json.load(sys.stdin); assert x["interest"] is None and x["readAt"] and x["reasons"] is None'
 
 # Only the explicitly configured local PhoneBox action may record an open without a browser session.
 slot=$(python3 -c 'import hashlib,sys; print(int.from_bytes(hashlib.sha256(sys.argv[1].encode()).digest()[:4],"big") & 0x0fffffff)' "$id")

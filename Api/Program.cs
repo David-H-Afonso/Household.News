@@ -50,6 +50,7 @@ builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 
 _ = HouseholdSession.SessionEndpoint(builder.Configuration["News:HouseholdSessionUrl"]);
 builder.Services.AddSingleton(Catalog.Load(builder.Configuration));
 builder.Services.AddSingleton(new NewsStore(builder.Configuration["News:DatabasePath"] ?? "data/news.db"));
+builder.Services.AddSingleton<NewsRanking>();
 builder.Services.AddHttpClient<FeedReader>(http =>
 {
     http.Timeout = TimeSpan.FromSeconds(15);
@@ -112,6 +113,8 @@ app.MapGet("/internal/catalog-sha256", (HttpContext http, Catalog catalog) =>
 var reader = app.MapGroup("").AddEndpointFilter((context, next) =>
     context.HttpContext.RequestServices.GetRequiredService<HouseholdSession>().Require(context, next));
 reader.MapGet("/api/sources", (NewsStore news) => news.Sources());
+reader.MapGet("/api/articles/{id}/state", (string id, HttpContext http, NewsStore news) =>
+    IsArticleId(id) ? Save(news.GetState(HouseholdSession.UserId(http), id)) : Results.BadRequest());
 reader.MapPut("/api/refresh", (string? edition, HttpContext http, Collector collector) =>
 {
     if (http.Request.Headers["X-Noticias-Client"] != "1") return Results.StatusCode(403);
@@ -121,10 +124,20 @@ reader.MapPut("/api/refresh", (string? edition, HttpContext http, Collector coll
     var queued = sources.Count > 0;
     return Results.Json(new { queued, sources }, statusCode: queued ? 202 : 200);
 });
-reader.MapGet("/api/articles", (bool? unread, string? before, string? edition, HttpContext http, NewsStore news, SteamCovers covers) =>
-    (before is not null && !IsArticleId(before)) || !EditionName.Valid(edition ?? EditionName.Main)
-        ? Results.BadRequest()
-        : Results.Ok(covers.WithCovers(news.List(HouseholdSession.UserId(http), edition ?? EditionName.Main, unread == true, before))));
+reader.MapGet("/api/articles", (bool? unread, string? before, string? edition, bool? includeDismissed,
+    string? order, HttpContext http, NewsStore news, SteamCovers covers, NewsRanking ranking) =>
+{
+    edition ??= EditionName.Main;
+    if (!EditionName.Valid(edition) || order is not (null or "recent" or "personal")) return Results.BadRequest();
+    var user = HouseholdSession.UserId(http);
+    if (order == "personal" && edition == EditionName.Main && (before is null || !IsArticleId(before)))
+    {
+        var ranked = ranking.List(user, unread == true, includeDismissed == true, before);
+        return ranked is null ? Results.StatusCode(410) : Results.Ok(covers.WithCovers(ranked));
+    }
+    if (before is not null && !IsArticleId(before)) return Results.BadRequest();
+    return Results.Ok(covers.WithCovers(news.List(user, edition, unread == true, before, includeDismissed == true)));
+});
 reader.MapGet("/rss.xml", (string? edition, HttpContext http, NewsStore news) =>
 {
     edition ??= EditionName.Main;
@@ -150,6 +163,18 @@ feedback.MapPut("/saved", (string id, SavedChange change, HttpContext http, News
 feedback.MapPut("/interest", (string id, InterestChange change, HttpContext http, NewsStore news) =>
     change.Interest is null or "interested" or "not-interested"
         ? Save(news.SetInterest(HouseholdSession.UserId(http), id, change.Interest)) : Results.BadRequest());
+feedback.MapPut("/interest-reasons", (string id, InterestReasonsChange change, HttpContext http, NewsStore news) =>
+{
+    if (change.Reasons is not { Length: <= 9 } reasons || reasons.Any(reason => reason is not
+        ("duplicate" or "game" or "topic" or "filler" or "clickbait" or "irrelevant" or "old" or "source" or "other")))
+        return Results.BadRequest();
+    if (change.Other is { } text && (text.Length > 500 || !reasons.Contains("other") ||
+        text.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t'))))
+        return Results.BadRequest();
+    var state = news.SetReasons(HouseholdSession.UserId(http), id, reasons.Distinct().ToArray(),
+        string.IsNullOrWhiteSpace(change.Other) ? null : change.Other);
+    return state is null ? Results.Conflict() : Results.Ok(state);
+});
 feedback.MapPut("/note", (string id, NoteChange change, HttpContext http, NewsStore news) =>
 {
     if (change.Note is { } text && (text.Length > 1000 || text.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t'))))
@@ -168,4 +193,5 @@ static IResult Save(ArticleState? state) => state is null ? Results.NotFound() :
 record ReadingChange(bool? Read);
 record SavedChange(bool? Saved);
 record InterestChange([property: JsonRequired] string? Interest);
+record InterestReasonsChange(string[]? Reasons, string? Other);
 record NoteChange([property: JsonRequired] string? Note);

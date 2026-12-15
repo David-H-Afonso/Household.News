@@ -13,31 +13,31 @@ internal static class NintenderosImages
 
 internal sealed class PublisherImages(HttpClient http)
 {
-    // Exact publisher hosts, keyed by trusted catalog ID. Article links cannot expand the allowlist.
-    private static readonly Dictionary<string, string> Publishers = new(StringComparer.Ordinal)
-    {
-        [NintenderosImages.SourceId] = "www.nintenderos.com",
-        ["dsogaming"] = "www.dsogaming.com",
-        ["anaitgames"] = "www.anaitgames.com",
-        ["insider-gaming"] = "insider-gaming.com",
-        ["nintendo-everything"] = "nintendoeverything.com",
-    };
+    // For the curated catalog, article hosts are derived from the trusted source URL.
+    // This also accepts the publisher CDN when the source page points to it.
     private const int HeadLimit = 128 * 1024;
     private static readonly Regex MetaTag = new(@"<meta\b[^>]+>", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
     private static readonly Regex MetaAttribute = new("""
         \s(?<name>property|content)\s*=\s*(?:"(?<value>[^"]*)"|'(?<value>[^']*)')
         """, RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
 
-    public static bool Supports(string source) => Publishers.ContainsKey(source);
+    public static bool Supports(string source) => true;
 
-    public async Task<string?> Cover(string source, string address, CancellationToken token)
+    public async Task<string?> Cover(string source, Uri publisher, string address, CancellationToken token)
     {
-        if (!Publishers.TryGetValue(source, out var host) || FeedReader.SafeImage(address, null, [host]) is not string safe)
-            return null;
-        return await Cover(new Uri(safe), candidate =>
-            FeedReader.SafeImage(candidate, new Uri(safe), [host]) is string image &&
-            (source != NintenderosImages.SourceId || NintenderosImages.IsCover(image)) ? image : null, token);
+        if (PublicFeedHttp.Address(address) is not { } page) return null;
+        if (!SamePublisherHost(page, publisher) && source != NintenderosImages.SourceId) return null;
+        return await Cover(page, candidate =>
+        {
+            if (PublicFeedHttp.Address(candidate, page) is not { } image) return null;
+            return source == NintenderosImages.SourceId && !NintenderosImages.IsCover(image.AbsoluteUri)
+                ? null : image.AbsoluteUri;
+        }, token);
     }
+
+    private static bool SamePublisherHost(Uri page, Uri publisher) =>
+        string.Equals(page.IdnHost, publisher.IdnHost, StringComparison.OrdinalIgnoreCase)
+        || page.IdnHost.EndsWith("." + publisher.IdnHost, StringComparison.OrdinalIgnoreCase);
 
     public async Task<string?> PersonalCover(string address, Uri publisher, CancellationToken token)
     {

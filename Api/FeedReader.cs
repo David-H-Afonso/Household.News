@@ -81,12 +81,13 @@ public sealed class FeedReader(HttpClient http, NewsStore store, IHttpClientFact
         var items = source.Kind == "steam" ? ReadSteam(buffer, source) : ReadXml(buffer, source);
         if (source.Id == NintenderosImages.SourceId && source.Kind == "rss")
             items = await AddNintendoCovers(items, cancellationToken: token);
-        else if (source.Kind == "rss" && (source.Personal || PublisherImages.Supports(source.Id)))
+        else if (source.Kind == "rss")
             items = await AddPublisherCovers(items, source, personal, token);
         return new FeedResult(items, response.Headers.ETag?.ToString(), response.Content.Headers.LastModified?.ToString("R"));
     }
 
-    internal Task<string?> NintendoCover(string address, CancellationToken token) => _publishers.Cover(NintenderosImages.SourceId, address, token);
+    internal Task<string?> NintendoCover(string address, CancellationToken token) =>
+        _publishers.Cover(NintenderosImages.SourceId, new Uri("https://www.nintenderos.com/feed/"), address, token);
 
     private async Task<IReadOnlyList<Article>> AddPublisherCovers(IReadOnlyList<Article> items, NewsSource source,
         HttpClient? personal, CancellationToken token)
@@ -103,7 +104,7 @@ public sealed class FeedReader(HttpClient http, NewsStore store, IHttpClientFact
                 {
                     var item = result[i];
                     var image = store.ExistingCover(item.Id) ?? (personal is null
-                        ? await _publishers.Cover(item.SourceId, item.Url, stop)
+                        ? await _publishers.Cover(item.SourceId, new Uri(source.Url!), item.Url, stop)
                         : await new PublisherImages(personal).PersonalCover(item.Url, new Uri(source.Url!), stop));
                     if (image is not null) result[i] = item with { ImageUrl = image };
                 });

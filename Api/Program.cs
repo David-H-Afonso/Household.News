@@ -50,7 +50,15 @@ builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 
 _ = HouseholdSession.SessionEndpoint(builder.Configuration["News:HouseholdSessionUrl"]);
 builder.Services.AddSingleton(Catalog.Load(builder.Configuration));
 builder.Services.AddSingleton(new NewsStore(builder.Configuration["News:DatabasePath"] ?? "data/news.db"));
+builder.Services.AddSingleton<ReaderProfiles>();
+builder.Services.AddSingleton<ReaderBackups>();
+builder.Services.AddSingleton<PersonalArtwork>();
 builder.Services.AddSingleton<NewsRanking>();
+builder.Services.AddHttpClient(PublicFeedHttp.Client, http =>
+{
+    http.Timeout = TimeSpan.FromSeconds(15);
+    http.DefaultRequestHeaders.UserAgent.ParseAdd("Household.News/1.0");
+}).ConfigurePrimaryHttpMessageHandler(PublicFeedHttp.Handler);
 builder.Services.AddHttpClient<FeedReader>(http =>
 {
     http.Timeout = TimeSpan.FromSeconds(15);
@@ -112,7 +120,27 @@ app.MapGet("/internal/catalog-sha256", (HttpContext http, Catalog catalog) =>
     IsLoopback(http.Connection.RemoteIpAddress) ? Results.Text(catalog.Sha256) : Results.NotFound());
 var reader = app.MapGroup("").AddEndpointFilter((context, next) =>
     context.HttpContext.RequestServices.GetRequiredService<HouseholdSession>().Require(context, next));
-reader.MapGet("/api/sources", (NewsStore news) => news.Sources());
+reader.MapGet("/api/sources", (HttpContext http, NewsStore news) => news.Sources(HouseholdSession.UserId(http)));
+reader.MapGet("/api/directory/{id}/preview", (string id, HttpContext http, NewsStore news) =>
+    id.Length <= 60 ? Results.Ok(new { article = news.CachedPreview(HouseholdSession.UserId(http), id) }) : Results.BadRequest());
+reader.MapGet("/api/articles/{id}/artwork", (string id, HttpContext http, PersonalArtwork artwork) =>
+    IsArticleId(id) ? artwork.Get(HouseholdSession.UserId(http), id, http.RequestAborted)
+        : Task.FromResult<IResult>(Results.BadRequest()));
+reader.MapGet("/api/profiles/{kind}", (string kind, HttpContext http, ReaderProfiles profiles) =>
+    kind is "games" or "sources" ? Results.Ok(profiles.Export(HouseholdSession.UserId(http), kind)) : Results.NotFound());
+reader.MapPut("/api/profiles/games", (GameProfile profile, HttpContext http, ReaderProfiles profiles) =>
+    SaveProfile(http, () => profiles.Save(HouseholdSession.UserId(http), profile)));
+reader.MapPut("/api/profiles/sources", (SourceProfile profile, HttpContext http, ReaderProfiles profiles) =>
+    SaveProfile(http, () => profiles.Save(HouseholdSession.UserId(http), profile)));
+reader.MapPut("/api/subscriptions", (SubscriptionChange change, HttpContext http, ReaderProfiles profiles) =>
+    SaveProfile(http, () => profiles.Subscribe(HouseholdSession.UserId(http), change.SourceIds)));
+reader.MapPut("/api/personal-feeds", (PersonalFeed feed, HttpContext http, ReaderProfiles profiles) =>
+    SaveProfile(http, () => profiles.AddFeed(HouseholdSession.UserId(http), feed)));
+reader.MapGet("/api/backup", (HttpContext http, ReaderBackups backups) =>
+    Results.Ok(backups.Export(HouseholdSession.UserId(http))));
+reader.MapPut("/api/backup", (BackupChunk chunk, HttpContext http, ReaderBackups backups) =>
+    http.Request.Headers["X-Noticias-Client"] != "1" ? Results.StatusCode(403)
+        : backups.Import(HouseholdSession.UserId(http), chunk));
 reader.MapGet("/api/articles/{id}/state", (string id, HttpContext http, NewsStore news) =>
     IsArticleId(id) ? Save(news.GetState(HouseholdSession.UserId(http), id)) : Results.BadRequest());
 reader.MapPut("/api/refresh", (string? edition, HttpContext http, Collector collector) =>
@@ -120,23 +148,25 @@ reader.MapPut("/api/refresh", (string? edition, HttpContext http, Collector coll
     if (http.Request.Headers["X-Noticias-Client"] != "1") return Results.StatusCode(403);
     edition ??= EditionName.Main;
     if (!EditionName.Valid(edition)) return Results.BadRequest();
-    var sources = collector.RequestRefresh(edition);
+    var sources = collector.RequestRefresh(HouseholdSession.UserId(http), edition);
     var queued = sources.Count > 0;
     return Results.Json(new { queued, sources }, statusCode: queued ? 202 : 200);
 });
 reader.MapGet("/api/articles", (bool? unread, string? before, string? edition, bool? includeDismissed,
-    string? order, HttpContext http, NewsStore news, SteamCovers covers, NewsRanking ranking) =>
+    string? order, string? section, HttpContext http, NewsStore news, SteamCovers covers, NewsRanking ranking, ReaderProfiles profiles) =>
 {
     edition ??= EditionName.Main;
-    if (!EditionName.Valid(edition) || order is not (null or "recent" or "personal")) return Results.BadRequest();
+    if (!EditionName.Valid(edition) || order is not (null or "recent" or "personal") || section is { Length: > 48 })
+        return Results.BadRequest();
     var user = HouseholdSession.UserId(http);
     if (order == "personal" && edition == EditionName.Main && (before is null || !IsArticleId(before)))
     {
-        var ranked = ranking.List(user, unread == true, includeDismissed == true, before);
+        var ranked = ranking.List(user, unread == true, includeDismissed == true, before, section);
         return ranked is null ? Results.StatusCode(410) : Results.Ok(covers.WithCovers(ranked));
     }
     if (before is not null && !IsArticleId(before)) return Results.BadRequest();
-    return Results.Ok(covers.WithCovers(news.List(user, edition, unread == true, before, includeDismissed == true)));
+    var sectionSources = section is null ? null : profiles.SectionSources(user, section);
+    return Results.Ok(covers.WithCovers(news.List(user, edition, unread == true, before, includeDismissed == true, sectionSources: sectionSources)));
 });
 reader.MapGet("/rss.xml", (string? edition, HttpContext http, NewsStore news) =>
 {
@@ -165,11 +195,8 @@ feedback.MapPut("/interest", (string id, InterestChange change, HttpContext http
         ? Save(news.SetInterest(HouseholdSession.UserId(http), id, change.Interest)) : Results.BadRequest());
 feedback.MapPut("/interest-reasons", (string id, InterestReasonsChange change, HttpContext http, NewsStore news) =>
 {
-    if (change.Reasons is not { Length: <= 9 } reasons || reasons.Any(reason => reason is not
-        ("duplicate" or "game" or "topic" or "filler" or "clickbait" or "irrelevant" or "old" or "source" or "other")))
-        return Results.BadRequest();
-    if (change.Other is { } text && (text.Length > 500 || !reasons.Contains("other") ||
-        text.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t'))))
+    if (change.Reasons is not { } reasons || !ReaderBackups.ValidReasons(reasons, change.Other) ||
+        !ReaderBackups.ValidText(change.Other, 500))
         return Results.BadRequest();
     var state = news.SetReasons(HouseholdSession.UserId(http), id, reasons.Distinct().ToArray(),
         string.IsNullOrWhiteSpace(change.Other) ? null : change.Other);
@@ -177,7 +204,7 @@ feedback.MapPut("/interest-reasons", (string id, InterestReasonsChange change, H
 });
 feedback.MapPut("/note", (string id, NoteChange change, HttpContext http, NewsStore news) =>
 {
-    if (change.Note is { } text && (text.Length > 1000 || text.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t'))))
+    if (!ReaderBackups.ValidText(change.Note, 1000))
         return Results.BadRequest();
     return Save(news.SetNote(HouseholdSession.UserId(http), id, string.IsNullOrWhiteSpace(change.Note) ? null : change.Note.Trim()));
 });
@@ -189,8 +216,12 @@ static bool IsArticleId(string id) => id.Length == 64 && Regex.IsMatch(id, "^[a-
 static bool IsLoopback(IPAddress? remote) => remote is not null
     && IPAddress.IsLoopback(remote.IsIPv4MappedToIPv6 ? remote.MapToIPv4() : remote);
 static IResult Save(ArticleState? state) => state is null ? Results.NotFound() : Results.Ok(state);
+static IResult SaveProfile(HttpContext http, Func<bool> save) =>
+    http.Request.Headers["X-Noticias-Client"] != "1" ? Results.StatusCode(403)
+        : save() ? Results.Ok(new { saved = true }) : Results.BadRequest();
 
 record ReadingChange(bool? Read);
+record SubscriptionChange(string[]? SourceIds);
 record SavedChange(bool? Saved);
 record InterestChange([property: JsonRequired] string? Interest);
 record InterestReasonsChange(string[]? Reasons, string? Other);

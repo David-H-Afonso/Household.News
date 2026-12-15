@@ -4,7 +4,8 @@ using System.Text.RegularExpressions;
 
 namespace Household.News;
 
-public sealed record NewsSource(string Id, string Kind, string Name, string? Url, int? AppId, string Edition = EditionName.Main);
+public sealed record NewsSource(string Id, string Kind, string Name, string? Url, int? AppId,
+    string Edition = EditionName.Main, bool Personal = false);
 
 public static class EditionName
 {
@@ -46,7 +47,8 @@ public sealed record Catalog(IReadOnlyList<NewsSource> Sources, bool Collect, st
 
         foreach (var source in sources)
         {
-            if (source is null || string.IsNullOrWhiteSpace(source.Id) || !Regex.IsMatch(source.Id, "^[a-z0-9-]{1,60}$")
+            if (source is null || source.Personal || string.IsNullOrWhiteSpace(source.Id)
+                || source.Id.StartsWith("rss-personal-", StringComparison.Ordinal) || !Regex.IsMatch(source.Id, "^[a-z0-9-]{1,60}$")
                 || string.IsNullOrWhiteSpace(source.Name) || source.Name.Length > 120 || !EditionName.Valid(source.Edition) || !Valid(source))
                 throw new InvalidOperationException("Hay una fuente fuera de la configuración admitida.");
         }

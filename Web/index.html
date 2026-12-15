@@ -22,7 +22,12 @@
             <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="3"/><path d="M8 15 16 8l8 7v9h-5v-6h-6v6H8z M21 9v4"/></svg>
             <span>Household</span>
           </a>
+          <div class="edition-tools">
           <time id="edition" class="edition-date"></time>
+          <button id="open-settings" class="edition-settings" type="button" aria-label="Ajustes de Noticias" title="Ajustes de Noticias">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h3m4 0h9M4 12h9m4 0h3M4 17h3m4 0h9"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+          </button>
+          </div>
           <button id="install-news" class="install-news" type="button" aria-expanded="false" aria-controls="install-help" hidden>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg>
             Añadir a inicio
@@ -46,6 +51,9 @@
             <option value="personal">Para ti</option>
             <option value="recent">Más recientes</option>
           </select>
+          <select id="news-section" class="news-order" aria-label="Sección personal" hidden>
+            <option value="">Todas las secciones</option>
+          </select>
           <button id="unread" type="button" aria-pressed="false">Sin leer</button>
           <button id="refresh" type="button" class="refresh" aria-describedby="refresh-info">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 8.5A8 8 0 0 0 5 7L3.5 10m0 0V5m0 5h5M4.5 15.5A8 8 0 0 0 19 17l1.5-3m0 0v5m0-5h-5"/></svg>
@@ -66,16 +74,76 @@
         <button id="more" class="more" type="button" hidden>Ver más noticias</button>
       </section>
 
-      <footer class="paper-footer">
-        <details class="sources">
-          <summary>Estado de las fuentes</summary>
-          <p id="sources-status">Pendiente de consulta.</p>
-          <ul id="sources-list"></ul>
-          <button id="rss" type="button" class="text-action">Descargar RSS</button>
-        </details>
-        <a href="/dashboard">Volver a Household</a>
-      </footer>
     </main>
+
+    <dialog id="news-settings" class="settings-dialog" aria-labelledby="settings-title">
+      <header class="settings-header">
+        <h2 id="settings-title">Ajustes</h2>
+        <button id="close-settings" type="button" class="edition-settings" aria-label="Cerrar ajustes" autofocus>×</button>
+      </header>
+      <div class="settings-tabs" role="tablist" aria-label="Ajustes de Noticias">
+        <button type="button" role="tab" id="settings-rss-tab" aria-controls="settings-rss" aria-selected="true">RSS <span id="subscription-count"></span></button>
+        <button type="button" role="tab" id="settings-preferences-tab" aria-controls="settings-preferences" aria-selected="false" tabindex="-1">Preferencias</button>
+        <button type="button" role="tab" id="settings-health-tab" aria-controls="settings-health" aria-selected="false" tabindex="-1">Estado de fuentes</button>
+        <button type="button" role="tab" id="settings-backup-tab" aria-controls="settings-backup" aria-selected="false" tabindex="-1">Copias</button>
+      </div>
+      <section id="settings-rss" class="settings-pane" role="tabpanel" aria-labelledby="settings-rss-tab">
+        <div class="settings-actions rss-tools">
+          <input id="subscription-query" type="search" aria-label="Buscar un medio" placeholder="Buscar un medio">
+          <button type="button" id="export-sources">Exportar JSON</button>
+          <button type="button" id="import-sources">Importar JSON</button>
+          <input id="profile-sources-file" type="file" accept=".json,application/json" hidden>
+        </div>
+        <form id="add-feed" class="settings-actions rss-add">
+          <input name="name" aria-label="Nombre del medio" placeholder="Nombre del medio" maxlength="80" required>
+          <input name="url" aria-label="URL del RSS" placeholder="URL HTTPS del RSS" type="url" maxlength="2048" required>
+          <select name="edition" aria-label="Edición del medio">
+            <option value="portada">Videojuegos</option><option value="espana">Actualidad</option>
+          </select>
+          <button type="submit">Añadir</button>
+        </form>
+        <div id="subscription-list" class="subscription-list"></div>
+        <div id="subscription-preview" class="subscription-preview" role="status" hidden></div>
+        <p id="subscription-empty" hidden>No hay medios que coincidan.</p>
+        <div class="settings-actions">
+          <button type="button" class="settings-primary" id="save-subscriptions" disabled>Guardar suscripciones</button>
+          <button id="rss" type="button">Descargar titulares (.xml)</button>
+        </div>
+        <p id="subscription-status" class="settings-status" role="status"></p>
+      </section>
+      <section id="settings-preferences" class="settings-pane" role="tabpanel" aria-labelledby="settings-preferences-tab" hidden>
+        <div class="settings-actions">
+          <h3>Juegos</h3>
+          <button type="button" id="export-games">Exportar JSON</button>
+          <button type="button" id="import-games">Importar JSON</button>
+          <input id="profile-games-file" type="file" accept=".json,application/json" hidden>
+        </div>
+        <label class="game-switch"><input id="game-profile-enabled" type="checkbox"> Personalizar «Para ti»</label>
+        <input id="game-query" type="search" aria-label="Buscar un juego" placeholder="Buscar un juego">
+        <div class="bulk-actions">
+          <button type="button" id="all-games">Marcar todos</button>
+          <button type="button" id="none-games">Desmarcar todos</button>
+        </div>
+        <div id="game-list" class="game-list"></div>
+        <div class="settings-actions">
+          <button type="button" class="settings-primary" id="save-games" disabled>Guardar juegos</button>
+        </div>
+        <p id="profile-status" class="settings-status" role="status"></p>
+      </section>
+      <section id="settings-health" class="settings-pane source-health" role="tabpanel" aria-labelledby="settings-health-tab" hidden>
+        <p id="sources-status" hidden></p>
+        <ul id="sources-list"></ul>
+      </section>
+      <section id="settings-backup" class="settings-pane" role="tabpanel" aria-labelledby="settings-backup-tab" hidden>
+        <p>Guarda tus suscripciones, valoraciones y notas en un archivo privado.</p>
+        <div class="settings-actions">
+          <button type="button" id="export-backup">Descargar copia</button>
+          <button type="button" id="import-backup">Restaurar copia</button>
+          <input id="backup-file" type="file" accept=".json,application/json" hidden>
+        </div>
+        <p id="backup-status" class="settings-status" role="status"></p>
+      </section>
+    </dialog>
 
     <dialog id="notebook" class="notebook" aria-labelledby="notebook-title">
       <form id="note-form">

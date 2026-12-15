@@ -50,6 +50,24 @@ public sealed class NewsStore(string path)
                 PRIMARY KEY (user_id, article_id)
             );
             CREATE TABLE IF NOT EXISTS news_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS reader_profiles (
+                user_id TEXT NOT NULL, kind TEXT NOT NULL, document TEXT NOT NULL,
+                PRIMARY KEY (user_id,kind)
+            );
+            CREATE TABLE IF NOT EXISTS pending_reader_state (
+                user_id TEXT NOT NULL, article_id TEXT NOT NULL, document TEXT NOT NULL,
+                PRIMARY KEY (user_id,article_id)
+            );
+            CREATE INDEX IF NOT EXISTS pending_reader_article ON pending_reader_state(article_id);
+            """;
+        schema.ExecuteNonQuery();
+
+        // Ask publishers once for an unconditional copy of the feed so existing rows gain covers.
+        // Preserve rate-limiting and normal polling schedules.
+        schema.CommandText = """
+            UPDATE sources SET etag=NULL,last_modified=NULL
+            WHERE kind='rss' AND NOT EXISTS (SELECT 1 FROM news_metadata WHERE key='rss-covers-v2');
+            INSERT OR IGNORE INTO news_metadata(key,value) VALUES ('rss-covers-v2','1');
             """;
         schema.ExecuteNonQuery();
 
@@ -104,9 +122,16 @@ public sealed class NewsStore(string path)
             schema.ExecuteNonQuery();
         }
 
+        schema.CommandText = "SELECT count(*) FROM pragma_table_info('sources') WHERE name='personal_url'";
+        if ((long)schema.ExecuteScalar()! == 0)
+        {
+            schema.CommandText = "ALTER TABLE sources ADD COLUMN personal_url TEXT";
+            schema.ExecuteNonQuery();
+        }
+
         using var disable = db.CreateCommand();
         disable.Transaction = tx;
-        disable.CommandText = "UPDATE sources SET active=0";
+        disable.CommandText = "UPDATE sources SET active=0 WHERE personal_url IS NULL";
         disable.ExecuteNonQuery();
 
         foreach (var source in sources)
@@ -124,6 +149,7 @@ public sealed class NewsStore(string path)
             upsert.ExecuteNonQuery();
         }
 
+        PromoteBackupStates(db, tx);
         tx.Commit();
     }
 
@@ -143,7 +169,13 @@ public sealed class NewsStore(string path)
     {
         using var db = Open();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "SELECT id,next_at,checked_at,last_success_at,etag,last_modified,rate_limited FROM sources WHERE active=1";
+        cmd.CommandText = """
+            SELECT s.id,next_at,checked_at,last_success_at,etag,last_modified,rate_limited FROM sources s
+            WHERE active=1 AND (kind='steam' OR s.id IN (
+                SELECT j.value FROM reader_profiles p, json_each(p.document,'$.subscribedSourceIds') j
+                WHERE p.kind='sources'
+            ))
+            """;
         using var rows = cmd.ExecuteReader();
         var result = new Dictionary<string, PollState>();
         while (rows.Read())
@@ -151,17 +183,73 @@ public sealed class NewsStore(string path)
         return result;
     }
 
-    public IReadOnlyList<FeedStatus> Sources()
+    internal List<NewsSource> PersonalSources()
     {
         using var db = Open();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "SELECT id,name,kind,edition,checked_at,last_success_at,error FROM sources WHERE active=1 ORDER BY kind,name";
+        cmd.CommandText = "SELECT id,name,personal_url,edition FROM sources WHERE active=1 AND personal_url IS NOT NULL";
+        using var rows = cmd.ExecuteReader();
+        var result = new List<NewsSource>();
+        while (rows.Read())
+            result.Add(new NewsSource(rows.GetString(0), "rss", rows.GetString(1), rows.GetString(2), null,
+                rows.GetString(3), Personal: true));
+        return result;
+    }
+
+    public IReadOnlyList<FeedStatus> Sources(Guid user)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            SELECT id,name,kind,edition,checked_at,last_success_at,error FROM sources
+            WHERE active=1 AND (kind='steam' OR id IN (
+                SELECT j.value FROM reader_profiles p, json_each(p.document,'$.subscribedSourceIds') j
+                WHERE p.user_id=$user AND p.kind='sources'
+            )) ORDER BY kind,name
+            """;
+        cmd.Parameters.AddWithValue("$user", user.ToString("D"));
         using var rows = cmd.ExecuteReader();
         var result = new List<FeedStatus>();
         while (rows.Read())
             result.Add(new FeedStatus(rows.GetString(0), rows.GetString(1), rows.GetString(2), rows.GetString(3),
                 Number(rows, 4), Number(rows, 5), Text(rows, 6)));
         return result;
+    }
+
+    internal Article? CachedPreview(Guid user, string source)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            SELECT a.id,a.source_id,s.name,s.kind,a.title,a.url,a.published_at,a.image_url,
+                NULL,NULL,NULL,NULL,NULL,NULL
+            FROM articles a JOIN sources s ON s.id=a.source_id
+            WHERE s.active=1 AND s.kind='rss' AND s.id=$source
+            AND (s.personal_url IS NULL OR EXISTS (
+                SELECT 1 FROM reader_profiles p,json_each(p.document,'$.customFeeds') f
+                WHERE p.user_id=$user AND p.kind='sources' AND json_extract(f.value,'$.id')=s.id
+            ))
+            ORDER BY a.published_at DESC,a.id DESC LIMIT 1
+            """;
+        cmd.Parameters.AddWithValue("$source", source);
+        cmd.Parameters.AddWithValue("$user", user.ToString("D"));
+        return ReadArticles(cmd).FirstOrDefault();
+    }
+
+    internal string? PersonalCover(Guid user, string article)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            SELECT a.image_url FROM articles a JOIN sources s ON s.id=a.source_id
+            WHERE a.id=$id AND s.personal_url IS NOT NULL AND EXISTS (
+                SELECT 1 FROM reader_profiles p,json_each(p.document,'$.customFeeds') f
+                WHERE p.user_id=$user AND p.kind='sources' AND json_extract(f.value,'$.id')=s.id
+            )
+            """;
+        cmd.Parameters.AddWithValue("$id", article);
+        cmd.Parameters.AddWithValue("$user", user.ToString("D"));
+        return cmd.ExecuteScalar() as string;
     }
 
     internal IReadOnlyDictionary<string, string> NintendoCovers()
@@ -178,6 +266,191 @@ public sealed class NewsStore(string path)
             if (NintenderosImages.IsCover(image)) result.Add(rows.GetString(0), image);
         }
         return result;
+    }
+
+    internal string? ExistingCover(string article)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT image_url FROM articles WHERE id=$id";
+        cmd.Parameters.AddWithValue("$id", article);
+        return cmd.ExecuteScalar() as string;
+    }
+
+    internal string? Profile(Guid user, string kind)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT document FROM reader_profiles WHERE user_id=$user AND kind=$kind";
+        cmd.Parameters.AddWithValue("$user", user.ToString("D"));
+        cmd.Parameters.AddWithValue("$kind", kind);
+        return cmd.ExecuteScalar() as string;
+    }
+
+    internal void SaveProfile(Guid user, string kind, string document)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO reader_profiles(user_id,kind,document) VALUES($user,$kind,$document)
+            ON CONFLICT(user_id,kind) DO UPDATE SET document=excluded.document
+            """;
+        cmd.Parameters.AddWithValue("$user", user.ToString("D"));
+        cmd.Parameters.AddWithValue("$kind", kind);
+        cmd.Parameters.AddWithValue("$document", document);
+        cmd.ExecuteNonQuery();
+    }
+
+    internal void UpdateSubscriptions(Guid user, string defaultDocument, string ids)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO reader_profiles(user_id,kind,document) VALUES($user,'sources',$document)
+            ON CONFLICT(user_id,kind) DO UPDATE SET document=json_set(reader_profiles.document,'$.subscribedSourceIds',json($ids))
+            """;
+        cmd.Parameters.AddWithValue("$user", user.ToString("D"));
+        cmd.Parameters.AddWithValue("$document", defaultDocument);
+        cmd.Parameters.AddWithValue("$ids", ids);
+        cmd.ExecuteNonQuery();
+    }
+
+    internal void SaveSourceProfile(Guid user, SourceProfile profile)
+    {
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        RegisterPersonalSources(db, tx, profile.CustomFeeds);
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO reader_profiles(user_id,kind,document) VALUES($user,'sources',$document)
+            ON CONFLICT(user_id,kind) DO UPDATE SET document=CASE WHEN $replace THEN excluded.document
+                ELSE json_set(excluded.document,'$.subscribedSourceIds',
+                    json_extract(reader_profiles.document,'$.subscribedSourceIds')) END
+            """;
+        cmd.Parameters.AddWithValue("$user", user.ToString("D"));
+        cmd.Parameters.AddWithValue("$document", JsonSerializer.Serialize(profile, ReaderProfiles.Json));
+        cmd.Parameters.AddWithValue("$replace", profile.SubscribedSourceIds is not null);
+        cmd.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    private static void RegisterPersonalSources(SqliteConnection db, SqliteTransaction tx, PersonalFeed[]? feeds)
+    {
+        if (feeds is not { Length: > 0 }) return;
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT OR IGNORE INTO sources(id,name,kind,active,edition,personal_url)
+            VALUES($id,$host,'rss',1,$edition,$url)
+            """;
+        var id = cmd.Parameters.Add("$id", SqliteType.Text);
+        var host = cmd.Parameters.Add("$host", SqliteType.Text);
+        var edition = cmd.Parameters.Add("$edition", SqliteType.Text);
+        var url = cmd.Parameters.Add("$url", SqliteType.Text);
+        foreach (var feed in feeds)
+        {
+            id.Value = feed.Id!;
+            host.Value = new Uri(feed.Url).IdnHost;
+            edition.Value = feed.Edition;
+            url.Value = feed.Url;
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    internal ReaderBackup ReadBackup(Guid user, GameProfile games, SourceProfile sources)
+    {
+        using var db = Open();
+        using var tx = db.BeginTransaction(deferred: true);
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.Parameters.AddWithValue("$user", user.ToString("D"));
+        cmd.CommandText = "SELECT kind,document FROM reader_profiles WHERE user_id=$user";
+        using (var rows = cmd.ExecuteReader())
+            while (rows.Read())
+                if (rows.GetString(0) == "games")
+                    games = JsonSerializer.Deserialize<GameProfile>(rows.GetString(1), ReaderProfiles.Json)!;
+                else
+                    sources = JsonSerializer.Deserialize<SourceProfile>(rows.GetString(1), ReaderProfiles.Json)!;
+        var articles = new List<BackupArticle>();
+        cmd.CommandText = """
+            SELECT read_at,saved_at,interest,note,first_opened_at,last_opened_at,interest_updated_at,
+                interest_reasons,interest_other,article_id
+            FROM article_state WHERE user_id=$user ORDER BY article_id
+            """;
+        using (var rows = cmd.ExecuteReader())
+            while (rows.Read()) articles.Add(new BackupArticle(rows.GetString(9), StateValues(rows)));
+        cmd.CommandText = "SELECT article_id,document FROM pending_reader_state WHERE user_id=$user ORDER BY article_id";
+        using (var rows = cmd.ExecuteReader())
+            while (rows.Read())
+                articles.Add(new BackupArticle(rows.GetString(0), JsonSerializer.Deserialize<ArticleState>(rows.GetString(1), ReaderProfiles.Json)!));
+        tx.Commit();
+        return new ReaderBackup(1, games, sources with { SubscribedSourceIds = sources.SubscribedSourceIds ?? [] }, articles.ToArray());
+    }
+
+    internal int RestoreBackup(Guid user, ReaderBackup backup)
+    {
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        RegisterPersonalSources(db, tx, backup.Sources.CustomFeeds);
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.Parameters.AddWithValue("$user", user.ToString("D"));
+        cmd.Parameters.AddWithValue("$games", JsonSerializer.Serialize(backup.Games, ReaderProfiles.Json));
+        cmd.Parameters.AddWithValue("$sources", JsonSerializer.Serialize(backup.Sources, ReaderProfiles.Json));
+        var articles = JsonSerializer.Serialize(backup.Articles, ReaderProfiles.Json);
+        cmd.Parameters.AddWithValue("$articles", articles);
+        cmd.CommandText = """
+            INSERT INTO reader_profiles(user_id,kind,document) VALUES($user,'games',$games),($user,'sources',$sources)
+            ON CONFLICT(user_id,kind) DO UPDATE SET document=excluded.document;
+            INSERT INTO pending_reader_state(user_id,article_id,document)
+            SELECT $user,json_extract(value,'$.id'),json_extract(value,'$.state')
+            FROM json_each($articles) WHERE true
+            ON CONFLICT(user_id,article_id) DO UPDATE SET document=excluded.document;
+            """;
+        cmd.ExecuteNonQuery();
+        var restored = PromoteBackupStates(db, tx, user: user, document: articles);
+        tx.Commit();
+        return restored;
+    }
+
+    private static int PromoteBackupStates(SqliteConnection db, SqliteTransaction tx, Guid? user = null,
+        string? source = null, string? document = null)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.Parameters.AddWithValue("$user", Value(user?.ToString("D")));
+        cmd.Parameters.AddWithValue("$source", Value(source));
+        cmd.Parameters.AddWithValue("$articles", Value(document));
+        const string ready = """
+            ($user IS NULL OR p.user_id=$user) AND ($source IS NULL OR a.source_id=$source)
+            AND ($articles IS NULL OR p.article_id IN (SELECT json_extract(value,'$.id') FROM json_each($articles)))
+            """;
+        cmd.CommandText = """
+            INSERT INTO article_state(user_id,article_id,read_at,saved_at,interest,note,
+                first_opened_at,last_opened_at,interest_updated_at,interest_reasons,interest_other)
+            SELECT p.user_id,p.article_id,json_extract(p.document,'$.readAt'),json_extract(p.document,'$.savedAt'),
+                json_extract(p.document,'$.interest'),json_extract(p.document,'$.note'),
+                json_extract(p.document,'$.firstOpenedAt'),json_extract(p.document,'$.lastOpenedAt'),
+                json_extract(p.document,'$.interestUpdatedAt'),json_extract(p.document,'$.reasons'),json_extract(p.document,'$.otherReason')
+            FROM pending_reader_state p JOIN articles a ON a.id=p.article_id WHERE
+            """ + " " + ready + """
+
+            ON CONFLICT(user_id,article_id) DO UPDATE SET read_at=excluded.read_at,saved_at=excluded.saved_at,
+                interest=excluded.interest,note=excluded.note,first_opened_at=excluded.first_opened_at,
+                last_opened_at=excluded.last_opened_at,interest_updated_at=excluded.interest_updated_at,
+                interest_reasons=excluded.interest_reasons,interest_other=excluded.interest_other
+            """;
+        var restored = cmd.ExecuteNonQuery();
+        if (restored > 0)
+        {
+            cmd.CommandText = """
+                DELETE FROM pending_reader_state AS p WHERE EXISTS (SELECT 1 FROM articles a
+                    WHERE a.id=p.article_id AND
+                """ + " " + ready + ")";
+            cmd.ExecuteNonQuery();
+        }
+        return restored;
     }
 
     internal IReadOnlyList<(string Id, string Url)> NintendoCoverCandidates()
@@ -274,10 +547,12 @@ public sealed class NewsStore(string path)
             upsert.Parameters.AddWithValue("$image", Value(item.ImageUrl));
             written += upsert.ExecuteNonQuery();
         }
+        if (written > 0) PromoteBackupStates(db, tx, source: source);
         return written;
     }
 
-    public ArticlePage List(Guid user, string edition, bool unread, string? before, bool includeDismissed = false, int pageSize = PageSize)
+    public ArticlePage List(Guid user, string edition, bool unread, string? before, bool includeDismissed = false,
+        int pageSize = PageSize, string[]? sectionSources = null)
     {
         using var db = Open();
         using var cmd = db.CreateCommand();
@@ -286,7 +561,12 @@ public sealed class NewsStore(string path)
                 state.read_at,state.saved_at,state.interest,state.note,state.interest_reasons,state.interest_other
             FROM articles a JOIN sources s ON s.id=a.source_id
             LEFT JOIN article_state state ON state.article_id=a.id AND state.user_id=$user WHERE s.active=1 AND s.edition=$edition
+            AND (s.kind='steam' OR s.id IN (
+                SELECT j.value FROM reader_profiles p, json_each(p.document,'$.subscribedSourceIds') j
+                WHERE p.user_id=$user AND p.kind='sources'
+            ))
             AND ($unread=0 OR state.read_at IS NULL)
+            AND ($section IS NULL OR a.source_id IN (SELECT value FROM json_each($section)))
             AND ($includeDismissed=1 OR state.interest IS NULL OR state.interest <> 'not-interested')
             AND ($before IS NULL OR (COALESCE(a.published_at,-1), a.id) <
                 (SELECT COALESCE(prior.published_at,-1), prior.id FROM articles prior
@@ -298,6 +578,7 @@ public sealed class NewsStore(string path)
         cmd.Parameters.AddWithValue("$unread", unread ? 1 : 0);
         cmd.Parameters.AddWithValue("$includeDismissed", includeDismissed ? 1 : 0);
         cmd.Parameters.AddWithValue("$before", Value(before));
+        cmd.Parameters.AddWithValue("$section", Value(sectionSources is null ? null : JsonSerializer.Serialize(sectionSources)));
         cmd.Parameters.AddWithValue("$limit", pageSize + 1);
         var items = ReadArticles(cmd);
         return items.Count > pageSize ? new ArticlePage(items.Take(pageSize).ToArray(), items[pageSize - 1].Id) : new ArticlePage(items, null);
@@ -314,6 +595,10 @@ public sealed class NewsStore(string path)
             JOIN sources s ON s.id=a.source_id AND s.active=1
             LEFT JOIN article_state state ON state.article_id=a.id AND state.user_id=$user
             WHERE ($unread=0 OR state.read_at IS NULL)
+            AND (s.kind='steam' OR s.id IN (
+                SELECT j.value FROM reader_profiles p, json_each(p.document,'$.subscribedSourceIds') j
+                WHERE p.user_id=$user AND p.kind='sources'
+            ))
             AND ($includeDismissed=1 OR state.interest IS NULL OR state.interest <> 'not-interested')
             ORDER BY ranked.key LIMIT $limit
             """;
@@ -417,8 +702,11 @@ public sealed class NewsStore(string path)
     }
 
     private static ArticleState? ReadState(SqliteDataReader row) =>
-        row.Read() ? new ArticleState(Number(row, 0), Number(row, 1), Text(row, 2), Text(row, 3),
-            Number(row, 4), Number(row, 5), Number(row, 6), ReadReasons(row, 7), Text(row, 8)) : null;
+        row.Read() ? StateValues(row) : null;
+
+    private static ArticleState StateValues(SqliteDataReader row) =>
+        new(Number(row, 0), Number(row, 1), Text(row, 2), Text(row, 3),
+            Number(row, 4), Number(row, 5), Number(row, 6), ReadReasons(row, 7), Text(row, 8));
 
     private static string[]? ReadReasons(SqliteDataReader row, int field) =>
         Text(row, field) is { } json ? JsonSerializer.Deserialize<string[]>(json) : null;

@@ -15,7 +15,7 @@ public sealed class SourceLimited(long waitSeconds) : Exception("La fuente ha li
     public long WaitSeconds { get; } = waitSeconds;
 }
 
-public sealed class FeedReader(HttpClient http, NewsStore store)
+public sealed class FeedReader(HttpClient http, NewsStore store, IHttpClientFactory? clients = null)
 {
     internal const int MaxBytes = 2 * 1024 * 1024;
     private static readonly XNamespace Media = "http://search.yahoo.com/mrss/";
@@ -27,6 +27,11 @@ public sealed class FeedReader(HttpClient http, NewsStore store)
         "imagenes.elpais.com", "img.europapress.es", "static.eldiario.es", "imagenes.20minutos.es", "e00-elmundo.uecdn.es",
         "www.abc.es", "static.abc.es", "fitgirl-repacks.site",
         "clan.fastly.steamstatic.com",
+        "media.vandal.net", "videos.vandalimg.com", "nintendoeverything.com", "www.dsogaming.com",
+        "www.anaitgames.com", "www.videogameschronicle.com", "images.digitalfoundry.net",
+        "eu-images.contentstack.com", "automaton-media.com", "insider-gaming.com",
+        "cdn.mos.cms.futurecdn.net", "assets.rpgsite.net", "images.rpgsite.net",
+        "images.nintendolife.com", "gaming-cdn.com",
     };
     private static readonly HashSet<string> SteamImageHosts = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -36,7 +41,7 @@ public sealed class FeedReader(HttpClient http, NewsStore store)
     private static readonly Regex HtmlImage = new("<img\\b[^>]*?\\s(?:src|data-src)\\s*=\\s*(?:\"([^\"]+)\"|'([^']+)')",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static readonly Regex SteamImage = new(@"\[img\]([^\[]+)\[/img\]", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
-    private readonly NintenderosImages _nintenderos = new(http);
+    private readonly PublisherImages _publishers = new(http);
 
     public async Task<FeedResult> Read(NewsSource source, PollState previous, CancellationToken token)
     {
@@ -49,7 +54,9 @@ public sealed class FeedReader(HttpClient http, NewsStore store)
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
-        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        using var personal = source.Personal ? clients!.CreateClient(PublicFeedHttp.Client) : null;
+        using var response = personal is null ? await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
+            : await PublicFeedHttp.Get(personal, request, timeout.Token);
         if (response.StatusCode == HttpStatusCode.NotModified)
             return new FeedResult([], previous.ETag, previous.LastModified);
         if (response.StatusCode == HttpStatusCode.TooManyRequests)
@@ -74,10 +81,36 @@ public sealed class FeedReader(HttpClient http, NewsStore store)
         var items = source.Kind == "steam" ? ReadSteam(buffer, source) : ReadXml(buffer, source);
         if (source.Id == NintenderosImages.SourceId && source.Kind == "rss")
             items = await AddNintendoCovers(items, cancellationToken: token);
+        else if (source.Kind == "rss" && (source.Personal || PublisherImages.Supports(source.Id)))
+            items = await AddPublisherCovers(items, source, personal, token);
         return new FeedResult(items, response.Headers.ETag?.ToString(), response.Content.Headers.LastModified?.ToString("R"));
     }
 
-    internal Task<string?> NintendoCover(string address, CancellationToken token) => _nintenderos.Cover(address, token);
+    internal Task<string?> NintendoCover(string address, CancellationToken token) => _publishers.Cover(NintenderosImages.SourceId, address, token);
+
+    private async Task<IReadOnlyList<Article>> AddPublisherCovers(IReadOnlyList<Article> items, NewsSource source,
+        HttpClient? personal, CancellationToken token)
+    {
+        var result = items.ToArray();
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(TimeSpan.FromSeconds(7));
+        try
+        {
+            await Parallel.ForEachAsync(
+                Enumerable.Range(0, result.Length).Where(i => result[i].ImageUrl is null).Take(4),
+                new ParallelOptions { CancellationToken = budget.Token, MaxDegreeOfParallelism = 2 },
+                async (i, stop) =>
+                {
+                    var item = result[i];
+                    var image = store.ExistingCover(item.Id) ?? (personal is null
+                        ? await _publishers.Cover(item.SourceId, item.Url, stop)
+                        : await new PublisherImages(personal).PersonalCover(item.Url, new Uri(source.Url!), stop));
+                    if (image is not null) result[i] = item with { ImageUrl = image };
+                });
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+        return result;
+    }
 
     private async Task<IReadOnlyList<Article>> AddNintendoCovers(IReadOnlyList<Article> items, CancellationToken cancellationToken)
     {
@@ -138,7 +171,7 @@ public sealed class FeedReader(HttpClient http, NewsStore store)
             var time = DateTimeOffset.TryParse(date?.Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var stamp)
                 ? stamp.ToUnixTimeSeconds() : (long?)null;
             var id = Id(source.Id, string.IsNullOrEmpty(key) ? uri.AbsoluteUri : key);
-            result.TryAdd(id, new Article(id, source.Id, source.Name, source.Kind, title, uri.AbsoluteUri, time, RssImage(row, feedUri)));
+            result.TryAdd(id, new Article(id, source.Id, source.Name, source.Kind, title, uri.AbsoluteUri, time, RssImage(row, feedUri, source.Personal)));
         }
         return result.Values.ToArray();
     }
@@ -169,9 +202,10 @@ public sealed class FeedReader(HttpClient http, NewsStore store)
         return result.Values.ToArray();
     }
 
-    private static string? RssImage(XElement row, Uri feed)
+    private static string? RssImage(XElement row, Uri feed, bool personal)
     {
-        var attachments = row.Elements().SelectMany(child => child.Name == Media + "group" ? child.Elements() : [child]);
+        var attachments = row.Elements().SelectMany(child => child.Name == Media + "group" ? child.Elements() : [child])
+            .OrderBy(item => item.Name == Media + "thumbnail"); // Prefer the full-size image over a thumbnail.
         foreach (var attachment in attachments)
         {
             var type = (string?)attachment.Attribute("type");
@@ -186,7 +220,7 @@ public sealed class FeedReader(HttpClient http, NewsStore store)
                     => (string?)attachment.Attribute("href"),
                 _ => null,
             };
-            if (SafeImage(candidate, feed, RssImageHosts) is string image) return image;
+            if (CoverAddress(candidate, feed, personal) is string image) return image;
         }
 
         foreach (var snippet in row.Elements().Where(node => node.Name.LocalName is "description" or "encoded" or "summary" or "content"))
@@ -194,11 +228,15 @@ public sealed class FeedReader(HttpClient http, NewsStore store)
             foreach (Match match in HtmlImage.Matches(snippet.Value))
             {
                 var location = match.Groups[match.Groups[1].Success ? 1 : 2].Value;
-                if (SafeImage(location, feed, RssImageHosts) is string image) return image;
+                if (CoverAddress(location, feed, personal) is string image) return image;
             }
         }
         return null;
     }
+
+    private static string? CoverAddress(string? raw, Uri feed, bool personal) => personal
+        ? PublicFeedHttp.Address(WebUtility.HtmlDecode(raw)?.Trim(), feed)?.AbsoluteUri
+        : SafeImage(raw, feed, RssImageHosts);
 
     internal static string? SafeImage(string? raw, Uri? baseUri, HashSet<string> hosts)
     {

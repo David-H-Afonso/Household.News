@@ -124,7 +124,7 @@ jobs:
           test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer news-smoke-password-change' "$url/api/articles")" = 403
           curl -fsS -H 'Authorization: Bearer news-smoke-reader' "$url/api/sources" | python3 -c '
           import json, pathlib, sys
-          expected = {(row["id"], row.get("edition", "portada")) for row in json.loads(pathlib.Path("Api/sources.json").read_text(encoding="utf-8-sig"))}
+          expected = {(row["id"], row.get("edition", "portada")) for row in json.loads(pathlib.Path("Api/sources.json").read_text(encoding="utf-8-sig")) if row["kind"] == "steam"}
           actual = [(row["id"], row["edition"]) for row in json.load(sys.stdin)]
           assert len(actual) == len(expected) and set(actual) == expected
           '

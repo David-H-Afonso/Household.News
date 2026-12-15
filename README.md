@@ -6,8 +6,8 @@ A self-hosted newspaper-style reader for RSS and Steam announcements, opened at 
 
 | Container | Role | GHCR image |
 | --- | --- | --- |
-| `household-news-api` | ASP.NET Core 10 API, collector, and persistent SQLite data | `ghcr.io/david-h-afonso/household-news-api:0.7.1` |
-| `household-news-web` | Editorial reader assets and nginx proxy | `ghcr.io/david-h-afonso/household-news-web:0.7.1` |
+| `household-news-api` | ASP.NET Core 10 API, collector, and persistent SQLite data | `ghcr.io/david-h-afonso/household-news-api:0.8.0` |
+| `household-news-web` | Editorial reader assets and nginx proxy | `ghcr.io/david-h-afonso/household-news-web:0.8.0` |
 
 News has its own persistent volume and collector. For reading, Household Front **2.5.0 or later** mounts the reader at `/noticias` and forwards its existing access token on same-origin requests. The News API validates it with Household API `/auth/me`. The collector does not need Household to poll feeds. Keep the two News services on their dedicated network and join the existing `household-net` for the two application links. There is no shared database, JWT signing key, password file or additional login.
 
@@ -20,6 +20,10 @@ Merge [`casaos/news.compose.yml`](casaos/news.compose.yml) into the same Compose
 The [`main` workflow](.github/workflows/images.yml) builds and smoke-tests both Linux/amd64 images before publishing them to GHCR. It tags them with the version in `Api/Household.News.csproj` and the commit SHA. GitHub may create the packages with private visibility; in that case, use an authorized registry login to pull them. The workflow does not deploy a host.
 
 ## Configure and verify
+
+Accounts start with no RSS subscriptions when upgrading. Steam announcements continue as before. Use **Settings → RSS** to choose from the directory or add a public HTTPS feed. JSON imports can add definitions under `customFeeds` (`name`, `url`, `edition`); leave `id` out for a new feed. RSS and games export independently. Removing a subscription changes what you see, not your reading history or saved feedback. The collector shares work when multiple accounts subscribe to the same personal feed in the same edition. Personal artwork is fetched through the authenticated reader with public-network and image-size checks.
+
+**Settings → Backups** exports and restores a private account backup (up to 8 MiB for restore). It merges article state, replaces the two profiles and retains pending marks for articles not yet present. It does not include credentials; only use public feed URLs. For installation recovery, run `python3 casaos/backup_news.py /path/to/private/backups` on the host. It checks SQLite integrity, snapshots the private catalog under its lock, and records the two SHA-256 hashes. Keep it outside the live data directory. A server restore is an operator procedure with News stopped; a version rollback should keep the current database.
 
 - [`Api/sources.json`](Api/sources.json) is a public example catalog. A read-only catalog mount and `News__CatalogPath` can select another supported catalog. Keep source IDs when editing it. To verify the loaded file without a user's token, run `dotnet Household.News.dll catalog-check` **inside the API container**; it prints its SHA-256.
 - To populate an enabled source from a downloaded XML feed, run `dotnet Household.News.dll import-rss <source-id> <file.xml>` inside the API container with the file available there. This inserts new rows without replacing existing articles or claiming a successful online poll.

@@ -17,6 +17,8 @@ try
     };
     SQLitePCL.Batteries_V2.Init();
     store.Initialize(sources);
+    var configForProfiles = new ConfigurationBuilder().Build();
+    var readerProfiles = new ReaderProfiles(configForProfiles, store, new Catalog(sources, false, ""));
     var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
     var articles = Enumerable.Range(1, 80).Select(i => new Article(i.ToString("x64"), "game", "Games", "rss",
         "Story " + i, "https://www.eurogamer.es/story/" + i, now - i)).ToArray();
@@ -25,6 +27,24 @@ try
     store.Finish("politics", [new Article(new string('f',64), "politics", "Spain", "rss", "Politics",
         "https://www.europapress.es/story", now+1)], check, null);
     var chosen = articles[0];
+    Assert(store.List(user, EditionName.Main, false, null).Items.Count == 0 && store.PollStates().Count == 0,
+        "catalog RSS with preserved articles are opt-in and not polled initially");
+    Assert(readerProfiles.Subscribe(user, ["game"]) && store.PollStates().ContainsKey("game"), "subscribe a verified RSS");
+    Assert(store.List(other, EditionName.Main, false, null).Items.Count == 0, "RSS subscriptions do not affect another account");
+    Assert(readerProfiles.Subscribe(other, ["game"]) && !readerProfiles.Subscribe(other, ["made-up-feed"]), "separate and verified subscriptions");
+    Assert(!readerProfiles.AddFeed(user, new PersonalFeed("Invalid", "https://localhost/feed", EditionName.Main)),
+        "personal feed rejects local destinations");
+    var personal = new PersonalFeed("Newspaper", "https://example.com/news/feed", EditionName.Spain);
+    Assert(readerProfiles.AddFeed(user, personal), "add personal source without changing the existing catalog");
+    var feedId = readerProfiles.Sources(user).CustomFeeds!.Single().Id!;
+    Assert(store.Sources(user).Any(s => s.Id == feedId) && store.Sources(other).All(s => s.Id != feedId)
+        && !readerProfiles.Subscribe(other, [feedId]), "personal source is not exposed or selectable from another profile");
+    Assert(readerProfiles.AddFeed(other, personal with { Name = "Another label" }) &&
+        readerProfiles.Sources(other).CustomFeeds!.Single().Id == feedId &&
+        store.PollStates().Keys.Count(id => id == feedId) == 1, "same canonical personal source is collected once");
+    store.Initialize(sources);
+    Assert(store.Sources(user).Any(s => s.Id == feedId), "personal source is preserved on restart");
+    Assert(readerProfiles.Subscribe(user, ["game"]) && readerProfiles.Subscribe(other, ["game"]), "reset test subscriptions");
     Assert(store.SetRead(user, chosen.Id, true)?.ReadAt is not null, "initial read");
     Assert(store.SetNote(user, chosen.Id, "Private note")?.Note == "Private note", "private note saved");
     var payload = JsonSerializer.SerializeToElement(PhoneBoxBridge.Snapshot(store, user), new JsonSerializerOptions(JsonSerializerDefaults.Web));
@@ -69,6 +89,10 @@ try
     Assert(visible.Count == 72 && visible[^1].Id == articles[72].Id, "hidden article backfilled in chronological order");
     Assert(store.SetInterest(user, chosen.Id, null)?.Interest is null && store.List(user, EditionName.Main, false, null).Items.Any(article => article.Id == chosen.Id), "undo hidden");
     Assert(store.GetState(user, chosen.Id) is { ReadAt: not null, Reasons: null }, "withdrawal preserves reading and clears reasons");
+    Assert(readerProfiles.Subscribe(user, []) && store.GetState(user, chosen.Id)?.ReadAt is not null &&
+        store.List(user, EditionName.Main, false, null).Items.Count == 0, "unsubscribing preserves private article state");
+    Assert(readerProfiles.Subscribe(user, ["game"]) && store.List(user, EditionName.Main, false, null).Items[0].ReadAt is not null,
+        "subscribing again recovers the historical state");
     Assert(store.SetInterest(other, chosen.Id, "interested") is { ReadAt: not null, FirstOpenedAt: null },
         "positive interest marks read without registering an open");
     Assert(store.SetRead(other, chosen.Id, false)?.ReadAt is null, "explicit unread remains available after rating");
@@ -89,7 +113,11 @@ try
     {
         ["News:PersonalizationUserId"] = user.ToString(),
     }).Build();
-    using var ranking = new NewsRanking(rankingConfig, rankingStore, new Catalog(rankingSources, false, ""));
+    var rankingCatalog = new Catalog(rankingSources, false, "");
+    var profiles = new ReaderProfiles(rankingConfig, rankingStore, rankingCatalog);
+    Assert(profiles.Subscribe(user, ["game", "publisher"]), "rank subscribed media");
+    Assert(profiles.Subscribe(other, ["publisher"]), "other reader has separate subscription");
+    using var ranking = new NewsRanking(rankingStore, rankingCatalog, profiles);
     var first = ranking.List(user, true, true, null)!;
     Assert(first.Items.Take(2).Select(a => a.Id).ToHashSet().SetEquals(coverage.Take(2).Select(a => a.Id)),
         "industry and sales rank ahead of newer guides");
@@ -100,6 +128,38 @@ try
     Assert(second.Items.Count == 40 && !second.Items.Select(a => a.Id).Intersect(first.Items.Select(a => a.Id)).Any(),
         "snapshot pagination remains stable after rating the boundary article");
     Assert(ranking.List(other, true, true, nextCursor) is null, "snapshot belongs to its account");
+    Assert(profiles.Save(other, profiles.Games(other) with { Enabled = true, Topics = new() { ["industry"] = 40 } }),
+        "saving a game profile does not require the legacy account");
+    Assert(profiles.Games(other).Enabled && !profiles.Games(user).Topics.ContainsValue(40), "game preferences are per account");
+    Assert(!profiles.Save(other, profiles.Games(other) with { Topics = new() { ["industry"] = 41 } }), "profile weights are bounded");
+    Assert(profiles.Save(other, new SourceProfile("sources", 1, new() { ["publisher"] = 15 }, new() { ["Industria"] = ["publisher"] })),
+        "separately import a source profile");
+    Assert(profiles.Games(other).Topics["industry"] == 40 && profiles.SectionSources(user, "Industria").Length == 0,
+        "source profile is isolated from other accounts and the game profile");
+    var sectionPage = ranking.List(other, false, true, null, "Industria")!;
+    Assert(sectionPage.Items.Count == coverage.Length && sectionPage.Items.All(a => a.SourceId == "publisher"),
+        "personal section filters the feed before ranking");
+
+    store.SetInterest(user, chosen.Id, "not-interested");
+    store.SetReasons(user, chosen.Id, ["other"], "Copied note");
+    using var backups = new ReaderBackups(store, readerProfiles);
+    var backup = backups.Export(user);
+    var copy = new NewsStore(Path.Combine(root, "restore.db"));
+    copy.Initialize(sources);
+    var copyProfiles = new ReaderProfiles(configForProfiles, copy, new Catalog(sources, false, ""));
+    using var restore = new ReaderBackups(copy, copyProfiles);
+    var data = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(backup, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+    Assert(restore.Import(other, new BackupChunk(Guid.NewGuid(), 0, data, true)) is
+        Microsoft.AspNetCore.Http.IStatusCodeHttpResult { StatusCode: 200 } && copy.GetState(other, chosen.Id) is null,
+        "states for missing articles wait without adding shared articles");
+    Assert(copy.Sources(other).Single().Id == "game" && copy.Sources(user).Count == 0, "restore only the signed-in reader's subscriptions");
+    copy.Finish("game", [chosen], check, null);
+    Assert(copy.GetState(other, chosen.Id) is { Interest: "not-interested", OtherReason: "Copied note", ReadAt: not null }
+        && copy.GetState(user, chosen.Id)?.Interest is null, "saved state reattaches to the same article without leaking between users");
+    copy.SetInterest(other, chosen.Id, null);
+    Assert(restore.Import(other, new BackupChunk(Guid.NewGuid(), 0, data, true)) is
+        Microsoft.AspNetCore.Http.IStatusCodeHttpResult { StatusCode: 200 } &&
+        copy.GetState(other, chosen.Id)?.Interest == "not-interested", "restore merges existing article states");
     Console.WriteLine("News: ratings, read state, reasons, ranking and snapshot pagination passed.");
     Assert(PhoneBoxBridge.Open(store, user, -1) is null && PhoneBoxBridge.Open(store, user, 0x10000000) is null, "invalid slots rejected");
 

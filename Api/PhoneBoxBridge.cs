@@ -56,7 +56,7 @@ public static class PhoneBoxBridge
     {
         var articles = Latest(store, owner);
         var duplicates = articles.GroupBy(article => Slot(article.Id)).Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet();
-        var sources = store.Sources().Where(source => source.Edition == EditionName.Main).ToArray();
+        var sources = store.Sources(owner).Where(source => source.Edition == EditionName.Main).ToArray();
         return new
         {
             schema = 2,

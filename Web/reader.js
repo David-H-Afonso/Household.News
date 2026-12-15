@@ -23,6 +23,7 @@ const providers = {
 };
 
 const symbols = {
+  preview: 'M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6Z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z',
   interested: 'M12 20s-7-4.2-7-9a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 4.8-7 9-7 9Z',
   'not-interested': 'M6 12h12 M4.5 12a7.5 7.5 0 1 1 15 0 7.5 7.5 0 0 1-15 0Z',
   note: 'M6 4h9l3 3v13H6z M14 4v4h4 M9 12h6m-6 4h6',
@@ -78,16 +79,20 @@ function address(value, httpsOnly = false) {
   } catch { return null; }
 }
 
-function picture(url, fallback, eager, onError) {
+function picture(url, fallback, eager, onError, release) {
   const image = node('img');
   image.alt = '';
   image.decoding = 'async';
   image.referrerPolicy = 'no-referrer';
   image.loading = eager ? 'eager' : 'lazy';
   if (eager) image.fetchPriority = 'high';
-  image.addEventListener('load', () => image.classList.add('loaded'));
+  image.addEventListener('load', () => {
+    image.classList.add('loaded');
+    release?.();
+  }, { once: true });
   image.addEventListener('error', () => {
     image.remove();
+    release?.();
     onError?.();
   }, { once: true });
   image.src = url;
@@ -107,13 +112,13 @@ function wait(milliseconds, signal) {
   });
 }
 
-function artwork(item, eager, featured) {
+function artwork(item, eager, featured, personalCover) {
   const steam = item.kind === 'steam' && /^steam-\d+$/.test(item.sourceId) ? item.sourceId.slice(6) : null;
   const hero = address(item.heroUrl, true);
   const cover = address(item.coverUrl, true);
   const wide = featured && matchMedia('(min-width: 66rem)').matches;
   const candidates = [...new Set([
-    address(item.imageUrl, true), wide ? hero : cover, wide ? cover : hero,
+    item.sourceId.startsWith('rss-personal-') ? null : address(item.imageUrl, true), wide ? hero : cover, wide ? cover : hero,
     steam && `https://shared.steamstatic.com/store_item_assets/steam/apps/${steam}/header.jpg`,
   ].filter(Boolean))];
   const illustration = item.sourceId === 'fitgirl-repacks' ? fitgirlArtwork
@@ -126,10 +131,25 @@ function artwork(item, eager, featured) {
     if (url) {
       picture(url, art, eager, loadNext);
     } else if (illustration) {
-      picture(illustration, art, eager);
+      picture(illustration, art, eager, () => { art.dataset.noImage = 'true'; });
+    } else {
+      art.dataset.noImage = 'true';
     }
   };
-  loadNext();
+  if (item.sourceId.startsWith('rss-personal-') && item.imageUrl && personalCover) {
+    const loadPersonal = async () => {
+      try {
+        const blob = await personalCover(item.id);
+        if (!(blob instanceof Blob)) throw Error();
+        const url = URL.createObjectURL(blob);
+        picture(url, art, eager, loadNext, () => URL.revokeObjectURL(url));
+      } catch { loadNext(); }
+    };
+    if (eager || !('IntersectionObserver' in window)) void loadPersonal();
+    else {
+      art.dataset.lazyCover = item.id;
+    }
+  } else loadNext();
   return art;
 }
 
@@ -162,6 +182,18 @@ export async function mountReader(host, { request, install, standalone = false }
 
   const select = id => root.getElementById(id);
   const lifetime = new AbortController();
+  const personalCover = id => request(`/api/articles/${encodeURIComponent(id)}/artwork`, { signal: lifetime.signal });
+  const coverObserver = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting) continue;
+      coverObserver.unobserve(target);
+      void personalCover(target.dataset.lazyCover).then(blob => {
+        if (!(blob instanceof Blob) || !target.isConnected) throw Error();
+        const url = URL.createObjectURL(blob);
+        picture(url, target, true, () => { target.dataset.noImage = 'true'; }, () => URL.revokeObjectURL(url));
+      }).catch(() => { target.dataset.noImage = 'true'; });
+    }
+  }, { rootMargin: '350px' }) : null;
   const articles = select('articles');
   const status = select('status');
   const empty = select('empty');
@@ -169,6 +201,21 @@ export async function mountReader(host, { request, install, standalone = false }
   const spain = select('news-spain');
   const unreadButton = select('unread');
   const order = select('news-order');
+  const sectionFilter = select('news-section');
+  const profileStatus = select('profile-status');
+  const subscriptionList = select('subscription-list');
+  const subscriptionQuery = select('subscription-query');
+  const subscriptionSave = select('save-subscriptions');
+  const subscriptionStatus = select('subscription-status');
+  const subscriptionPreview = select('subscription-preview');
+  const settings = select('news-settings');
+  const settingsTrigger = select('open-settings');
+  const settingsTabs = [...settings.querySelectorAll('[role=tab]')];
+  const gameList = select('game-list');
+  const gameQuery = select('game-query');
+  const gameEnabled = select('game-profile-enabled');
+  const gameSave = select('save-games');
+  let previewRequest;
   try { order.value = localStorage.getItem('household-news-order') === 'recent' ? 'recent' : 'personal'; } catch { /* Optional preference. */ }
   const more = select('more');
   const refresh = select('refresh');
@@ -194,11 +241,333 @@ export async function mountReader(host, { request, install, standalone = false }
   let unread = false;
   let edition = new URLSearchParams(location.search).get('edicion') === 'espana' ? 'espana' : 'portada';
   let sources = [];
+  const profiles = {};
   let editing;
   let lastHidden = null;
   let undoingHidden = false;
   let loadingList = false;
   const listed = new Set();
+
+  function filterDirectory() {
+    const text = subscriptionQuery.value.trim().toLowerCase();
+    let matches = 0;
+    for (const row of subscriptionList.querySelectorAll('.subscription-row')) {
+      row.hidden = !row.dataset.search.includes(text);
+      if (!row.hidden) matches++;
+    }
+    for (const group of subscriptionList.children) group.hidden = !group.querySelector('.subscription-row:not([hidden])');
+    select('subscription-empty').hidden = matches > 0;
+  }
+
+  function showDirectory(profile) {
+    const available = new Set(profile.catalog.map(source => source.id));
+    const subscribed = new Set((profile.subscribedSourceIds ?? []).filter(id => available.has(id)));
+    select('subscription-count').textContent = `(${subscribed.size})`;
+    const groups = new Map([['portada', node('details', 'subscription-group')], ['espana', node('details', 'subscription-group')]]);
+    for (const [edition, group] of groups) {
+      group.open = subscriptionList.querySelector(`[data-edition="${edition}"]`)?.open ?? edition === 'portada';
+      group.dataset.edition = edition;
+      const tools = node('div', 'bulk-actions');
+      for (const checked of [true, false]) {
+        const button = node('button', '', checked ? 'Marcar todos' : 'Desmarcar todos');
+        button.type = 'button';
+        button.addEventListener('click', () => {
+          if (subscriptionList.inert) return;
+          for (const input of group.querySelectorAll('input[type=checkbox]')) input.checked = checked;
+          subscriptionSave.disabled = false;
+        });
+        tools.append(button);
+      }
+      group.append(node('summary', '', edition === 'espana' ? 'Actualidad' : 'Videojuegos'), tools,
+        node('div', 'subscription-rows'));
+    }
+    for (const source of profile.catalog) {
+      const row = node('div', 'subscription-row');
+      row.dataset.search = `${source.name} ${source.id} ${source.url}`.toLowerCase();
+      const label = node('label');
+      const checkbox = node('input');
+      checkbox.type = 'checkbox';
+      checkbox.value = source.id;
+      checkbox.checked = subscribed.has(source.id);
+      label.append(checkbox, node('span', '', source.name));
+      const preview = action(`Vista previa de ${source.name}`, 'preview', 'edition-settings');
+      preview.addEventListener('click', () => void showPreview(source));
+      row.append(label, preview);
+      groups.get(source.edition)?.lastElementChild.append(row);
+    }
+    subscriptionList.replaceChildren(...groups.values());
+    subscriptionSave.disabled = true;
+    filterDirectory();
+  }
+
+  async function showPreview(source) {
+    const requestId = {};
+    previewRequest = requestId;
+    subscriptionPreview.hidden = false;
+    subscriptionPreview.replaceChildren(node('span', '', 'Cargando muestra…'));
+    try {
+      const { article } = await request(`/api/directory/${encodeURIComponent(source.id)}/preview`, { signal: lifetime.signal });
+      if (previewRequest !== requestId) return;
+      if (!article) {
+        subscriptionPreview.replaceChildren(node('span', '', 'Aún no hay un titular recolectado de este medio.'));
+        return;
+      }
+      const art = artwork(article, true, false, personalCover);
+      const summary = node('div');
+      summary.append(node('strong', '', article.title), node('p', '', article.imageUrl
+        ? '' : 'Sin portada.'));
+      art.querySelector('img')?.addEventListener('error', () => {
+        summary.lastElementChild.textContent = 'La portada no está disponible en este momento.';
+      }, { once: true });
+      subscriptionPreview.replaceChildren(art, summary);
+    } catch {
+      if (previewRequest === requestId) subscriptionPreview.replaceChildren(node('span', '', 'No se pudo consultar la muestra.'));
+    }
+  }
+  subscriptionQuery.addEventListener('input', filterDirectory);
+  const addFeed = select('add-feed');
+  addFeed.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!subscriptionSave.disabled) {
+      subscriptionStatus.textContent = 'Guarda primero las suscripciones pendientes.';
+      return;
+    }
+    const button = addFeed.querySelector('button');
+    const body = Object.fromEntries(new FormData(addFeed));
+    body.name = body.name.trim();
+    body.url = body.url.trim();
+    button.disabled = true;
+    try {
+      await request('/api/personal-feeds', { method: 'PUT', body, signal: lifetime.signal });
+      addFeed.reset();
+      subscriptionQuery.value = '';
+      subscriptionStatus.textContent = 'Fuente añadida. Primera consulta pendiente.';
+      await Promise.allSettled([loadProfile('sources', true), loadSources()]);
+      reloadEdition();
+    } catch { subscriptionStatus.textContent = 'No se pudo añadir. Usa un RSS público con URL HTTPS.'; }
+    finally { button.disabled = false; }
+  });
+  settingsTrigger.addEventListener('click', () => settings.showModal());
+  select('close-settings').addEventListener('click', () => settings.close());
+  settings.addEventListener('close', () => settingsTrigger.focus());
+  settings.addEventListener('click', event => {
+    if (event.target !== settings) return;
+    const rect = settings.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom)
+      settings.close();
+  });
+  function chooseSettingsTab(tab) {
+    for (const button of settingsTabs) {
+      button.setAttribute('aria-selected', String(button === tab));
+      button.tabIndex = button === tab ? 0 : -1;
+      select(button.getAttribute('aria-controls')).hidden = button !== tab;
+    }
+  }
+  settingsTabs.forEach((tab, index) => {
+    tab.addEventListener('click', () => chooseSettingsTab(tab));
+    tab.addEventListener('keydown', event => {
+      const direction = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+      const next = event.key === 'Home' ? settingsTabs[0] : event.key === 'End' ? settingsTabs.at(-1)
+        : direction ? settingsTabs[(index + direction + settingsTabs.length) % settingsTabs.length] : null;
+      if (!next) return;
+      event.preventDefault();
+      chooseSettingsTab(next);
+      next.focus();
+    });
+  });
+
+  function filterGames() {
+    const text = gameQuery.value.trim().toLowerCase();
+    for (const label of gameList.children) label.hidden = !label.dataset.search.includes(text);
+  }
+  for (const action of ['all', 'none']) select(`${action}-games`).addEventListener('click', () => {
+      const inputs = [...gameList.querySelectorAll('input[type=checkbox]')];
+      if (inputs.length === 0 || gameList.inert) return;
+      for (const input of inputs) input.checked = action === 'all';
+      gameSave.disabled = false;
+  });
+  function showGames(profile) {
+    const followed = new Set(profile.followedAppIds);
+    gameEnabled.checked = profile.enabled;
+    gameList.replaceChildren(...profile.catalog.map(game => {
+      const label = node('label');
+      label.dataset.search = `${game.name} ${game.appId}`.toLowerCase();
+      const input = node('input');
+      input.type = 'checkbox';
+      input.value = String(game.appId);
+      input.checked = followed.has(game.appId);
+      label.append(input, node('span', '', game.name));
+      return label;
+    }));
+    gameSave.disabled = true;
+    filterGames();
+  }
+  for (const input of [gameEnabled, gameList]) input.addEventListener('change', () => { gameSave.disabled = false; });
+  gameQuery.addEventListener('input', filterGames);
+  gameSave.addEventListener('click', async () => {
+    const { topics, sections } = profiles.games;
+    const body = { kind: 'games', version: 1, enabled: gameEnabled.checked, topics, sections,
+      followedAppIds: [...gameList.querySelectorAll(':checked')].map(input => Number(input.value)) };
+    gameSave.disabled = true;
+    gameList.inert = true;
+    gameEnabled.disabled = true;
+    try {
+      await request('/api/profiles/games', { method: 'PUT', body, signal: lifetime.signal });
+      profiles.games = { ...profiles.games, ...body };
+      profileStatus.textContent = 'Preferencias guardadas.';
+      reloadEdition();
+    } catch {
+      profileStatus.textContent = 'No se pudieron guardar los juegos.';
+      gameSave.disabled = false;
+    } finally {
+      gameList.inert = false;
+      gameEnabled.disabled = false;
+    }
+  });
+  subscriptionList.addEventListener('change', () => { subscriptionSave.disabled = false; });
+  subscriptionSave.addEventListener('click', async () => {
+    const sourceIds = [...subscriptionList.querySelectorAll('input:checked')].map(input => input.value);
+    subscriptionSave.disabled = true;
+    subscriptionList.inert = true;
+    subscriptionStatus.textContent = 'Guardando tus RSS…';
+    try {
+      await request('/api/subscriptions', { method: 'PUT', body: { sourceIds }, signal: lifetime.signal });
+      profiles.sources.subscribedSourceIds = sourceIds;
+      select('subscription-count').textContent = `(${sourceIds.length})`;
+      subscriptionStatus.textContent = 'Tus RSS se han guardado.';
+      await loadSources();
+      reloadEdition();
+    } catch {
+      subscriptionStatus.textContent = 'No se pudieron guardar tus RSS.';
+      subscriptionSave.disabled = false;
+    } finally { subscriptionList.inert = false; }
+  });
+
+  function showSections() {
+    const active = sources.filter(source => source.edition === edition);
+    const ids = new Set(active.map(source => source.id));
+    const labels = new Set();
+    for (const [kind, profile] of Object.entries(profiles)) {
+      for (const [label, members] of Object.entries(profile.sections)) {
+        if (members.some(id => ids.has(kind === 'games' ? `steam-${id}` : id))) labels.add(label);
+      }
+    }
+    const previous = sectionFilter.value;
+    sectionFilter.replaceChildren(new Option('Todas las secciones', ''),
+      ...[...labels].sort((a, b) => a.localeCompare(b, 'es')).map(label => new Option(label, label)));
+    sectionFilter.value = labels.has(previous) ? previous : '';
+    sectionFilter.hidden = labels.size === 0;
+  }
+
+  async function loadProfile(kind, updateDirectory = false) {
+    const profile = await request(`/api/profiles/${kind}`, { signal: lifetime.signal });
+    profiles[kind] = profile;
+    if (kind === 'sources' && updateDirectory) showDirectory(profile);
+    if (kind === 'games' && updateDirectory) showGames(profile);
+    showSections();
+    return profile;
+  }
+
+  for (const kind of ['games', 'sources']) {
+    const status = kind === 'games' ? profileStatus : subscriptionStatus;
+    const input = select(`profile-${kind}-file`);
+    const exportButton = select(`export-${kind}`);
+    const importButton = select(`import-${kind}`);
+    exportButton.addEventListener('click', async () => {
+      exportButton.disabled = true;
+      try {
+        const profile = await loadProfile(kind);
+        const url = URL.createObjectURL(new Blob([JSON.stringify(profile, null, 2) + '\n'], { type: 'application/json' }));
+        const download = node('a');
+        download.href = url;
+        download.download = kind === 'games' ? 'household-noticias-juegos.json' : 'household-noticias-fuentes.json';
+        download.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        status.textContent = 'JSON descargado.';
+      } catch {
+        status.textContent = 'No se pudo exportar el perfil.';
+      } finally { exportButton.disabled = false; }
+    });
+    importButton.addEventListener('click', () => input.click());
+    input.addEventListener('change', async () => {
+      const file = input.files[0];
+      input.value = '';
+      if (!file) return;
+      importButton.disabled = true;
+      status.textContent = 'Importando…';
+      try {
+        if (file.size > 256 * 1024) throw Error();
+        const parsed = JSON.parse(await file.text());
+        if (parsed?.kind !== kind || parsed.version !== 1) throw Error();
+        const fields = kind === 'games' ? ['enabled', 'followedAppIds', 'topics', 'sections']
+          : ['weights', 'sections', 'subscribedSourceIds', 'customFeeds'];
+        const body = { kind, version: 1 };
+        for (const field of fields) body[field] = parsed[field];
+        if (new TextEncoder().encode(JSON.stringify(body)).length > 8192) {
+          status.textContent = 'El perfil supera 8 KiB. Reduce el número de secciones o miembros.';
+          return;
+        }
+        await request(`/api/profiles/${kind}`, { method: 'PUT', body, signal: lifetime.signal });
+        status.textContent = 'Perfil guardado.';
+        await Promise.allSettled([loadProfile(kind, true), loadSources()]);
+        reloadEdition();
+      } catch {
+        status.textContent = 'No se pudo importar. Revisa el formato, los identificadores y los pesos.';
+      } finally { importButton.disabled = false; }
+    });
+    void loadProfile(kind, true).catch(() => {
+      if (kind === 'sources') subscriptionStatus.textContent = 'No se pudo cargar el directorio. Recarga el lector.';
+    });
+  }
+
+  const backupInput = select('backup-file');
+  const backupStatus = select('backup-status');
+  const exportBackup = select('export-backup');
+  const importBackup = select('import-backup');
+  exportBackup.addEventListener('click', async () => {
+    exportBackup.disabled = true;
+    try {
+      const backup = await request('/api/backup', { signal: lifetime.signal });
+      const url = URL.createObjectURL(new Blob([JSON.stringify(backup) + '\n'], { type: 'application/json' }));
+      const download = node('a');
+      download.href = url;
+      download.download = `household-noticias-copia-${new Date().toISOString().slice(0, 10)}.json`;
+      download.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      backupStatus.textContent = 'Copia preparada. Guárdala en un lugar privado.';
+    } catch { backupStatus.textContent = 'No se pudo descargar tu copia.'; }
+    finally { exportBackup.disabled = false; }
+  });
+  importBackup.addEventListener('click', () => backupInput.click());
+  backupInput.addEventListener('change', async () => {
+    const file = backupInput.files[0];
+    backupInput.value = '';
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) {
+      backupStatus.textContent = 'La copia supera el límite de restauración de 8 MiB.';
+      return;
+    }
+    if (!window.confirm('La copia sustituirá tus perfiles y los estados de los artículos que incluye. ¿Restaurar en esta cuenta?')) return;
+    importBackup.disabled = true;
+    backupStatus.textContent = 'Validando y subiendo la copia…';
+    try {
+      const bytes = new TextEncoder().encode(JSON.stringify(JSON.parse(await file.text())));
+      const upload = crypto.randomUUID();
+      let result;
+      for (let offset = 0, index = 0; offset < bytes.length; offset += 4096, index++) {
+        const data = btoa(String.fromCharCode(...bytes.subarray(offset, offset + 4096)));
+        result = await request('/api/backup', {
+          method: 'PUT', signal: lifetime.signal, body: { upload, index, data, last: offset + 4096 >= bytes.length },
+        });
+      }
+      if (!result?.saved) throw Error();
+      const pending = result.pending ? ` ${result.pending} estados esperan a que se recolecte su artículo.` : '';
+      backupStatus.textContent = `Copia restaurada: ${result.restored} estados recuperados.${pending}`;
+      await Promise.allSettled([loadProfile('games'), loadProfile('sources', true), loadSources()]);
+      reloadEdition();
+    } catch { backupStatus.textContent = 'No se pudo restaurar. Comprueba que el archivo es una copia personal válida de Noticias.'; }
+    finally { importBackup.disabled = false; }
+  });
 
   const now = new Date();
   select('edition').dateTime = now.toISOString();
@@ -217,7 +586,9 @@ export async function mountReader(host, { request, install, standalone = false }
   function showCount() {
     const count = articles.childElementCount;
     empty.hidden = count > 0;
-    empty.textContent = unread ? 'Estás al día con estos titulares.' : 'No hay noticias para mostrar en esta edición.';
+    empty.textContent = edition === 'espana' && !sources.some(source => source.edition === edition)
+      ? 'Aún no sigues ningún RSS de esta edición. Puedes elegirlos en «Mis RSS».'
+      : unread ? 'Estás al día con estos titulares.' : 'No hay noticias para mostrar en esta edición.';
     more.hidden = !cursor;
   }
 
@@ -249,7 +620,6 @@ export async function mountReader(host, { request, install, standalone = false }
     session.pending = null;
     session.queue = session.queue.then(async () => {
       try {
-        negativeStatus.textContent = 'Guardando…';
         const state = await request(`/api/articles/${encodeURIComponent(session.item.id)}/interest-reasons`, {
           method: 'PUT', body, keepalive: true,
         });
@@ -259,7 +629,7 @@ export async function mountReader(host, { request, install, standalone = false }
         negativeStatus.textContent = '';
       } catch {
         session.failed = body;
-        negativeStatus.textContent = 'No se pudieron guardar los motivos. Cierra de nuevo para reintentar.';
+        negativeStatus.textContent = 'No se guardaron los motivos. Reintenta al cerrar.';
       }
     });
     return session.queue;
@@ -349,14 +719,16 @@ export async function mountReader(host, { request, install, standalone = false }
     const [theme, section, initials, icon] = providers[item.kind === 'steam' ? 'steam' : item.sourceId] ?? fallback;
     const row = node('li', 'entry');
     row.dataset.theme = theme;
-    const art = artwork(item, eager, featured);
+    const art = artwork(item, eager, featured, personalCover);
+    if (art.dataset.lazyCover) coverObserver?.observe(art);
     const text = node('div', 'story-body');
     const aside = node('div', 'kicker');
     const sourceMark = node('span', 'provider-logo');
     sourceMark.setAttribute('aria-hidden', 'true');
     sourceMark.append(node('span', '', initials));
     if (icon) picture(icon, sourceMark, eager);
-    aside.append(sourceMark, node('span', 'source-name', item.source), node('span', 'genre', section));
+    const sourceName = profiles.sources?.customFeeds?.find(feed => feed.id === item.sourceId)?.name ?? item.source;
+    aside.append(sourceMark, node('span', 'source-name', sourceName), node('span', 'genre', section));
 
     const title = node('h3', 'story-title');
     const href = address(item.url);
@@ -507,6 +879,7 @@ export async function mountReader(host, { request, install, standalone = false }
     runningList = task;
     const signal = AbortSignal.any([lifetime.signal, task.signal]);
     const query = new URLSearchParams({ edition, unread: String(unread), includeDismissed: 'true' });
+    if (sectionFilter.value) query.set('section', sectionFilter.value);
     if (edition === 'portada') query.set('order', order.value);
     if (append && cursor) query.set('before', cursor);
     loadingList = true;
@@ -516,6 +889,7 @@ export async function mountReader(host, { request, install, standalone = false }
       const page = await request(`/api/articles?${query}`, { signal });
       if (signal.aborted) return false;
       if (!append) {
+        coverObserver?.disconnect();
         articles.replaceChildren();
         listed.clear();
       }
@@ -538,6 +912,7 @@ export async function mountReader(host, { request, install, standalone = false }
   }
 
   function showEdition() {
+    showSections();
     order.hidden = edition !== 'portada';
     games.setAttribute('aria-pressed', String(edition === 'portada'));
     spain.setAttribute('aria-pressed', String(edition === 'espana'));
@@ -548,13 +923,12 @@ export async function mountReader(host, { request, install, standalone = false }
     select('catalog-count').textContent = !sources.length ? '' : steamCount ? `${rssCount} RSS · ${steamCount} juegos` : `${rssCount} RSS`;
     const lastCheck = Math.max(0, ...section.filter(source => source.kind === 'rss').map(source => source.checkedAt ?? 0));
     const outside = section.filter(source => source.kind === 'rss' && source.error).length;
-    const lastTime = lastCheck ? `Última consulta RSS: ${timeFormat.format(new Date(lastCheck * 1000))}` : 'Consulta los RSS de esta edición';
-    refreshInfo.textContent = lastTime + (outside ? ` · ${outside} ${outside === 1 ? 'fuente sin actualizar' : 'fuentes sin actualizar'}` : '');
-    if (sources.length) {
-      select('sources-status').textContent = `${section.length} fuentes en esta edición. El Beelink las consulta en segundo plano.`;
-      select('sources-list').replaceChildren(...section.map(source => node('li', '', `${source.name} · ${source.error
-        ?? (source.lastSuccessAt ? `última consulta ${timeFormat.format(new Date(source.lastSuccessAt * 1000))}` : 'primera consulta pendiente')}`)));
-    }
+    refreshInfo.textContent = lastCheck ? `RSS · ${timeFormat.format(new Date(lastCheck * 1000))}` : '';
+    const followed = sources.filter(source => source.kind === 'rss');
+    select('sources-status').textContent = followed.length ? `${followed.length} RSS · ${outside} pendientes en esta edición` : 'Sin suscripciones.';
+    select('sources-status').hidden = false;
+    select('sources-list').replaceChildren(...followed.map(source => node('li', '', `${source.name} · ${source.error
+      ?? (source.lastSuccessAt ? `última consulta ${timeFormat.format(new Date(source.lastSuccessAt * 1000))}` : 'primera consulta pendiente')}`)));
   }
 
   async function loadSources(signal = lifetime.signal) {
@@ -710,6 +1084,7 @@ export async function mountReader(host, { request, install, standalone = false }
     try { localStorage.setItem('household-news-order', order.value); } catch { /* Still usable for this visit. */ }
     reloadEdition();
   });
+  sectionFilter.addEventListener('change', reloadEdition);
   refresh.addEventListener('click', () => { void refreshEdition(); });
   more.addEventListener('click', () => { void load(true); });
   showEdition();
@@ -717,6 +1092,7 @@ export async function mountReader(host, { request, install, standalone = false }
   void loadSources();
 
   return () => {
+    coverObserver?.disconnect();
     if (feedbackSession) void flushReasons(feedbackSession);
     lifetime.abort();
     if (notebook.open) notebook.close();

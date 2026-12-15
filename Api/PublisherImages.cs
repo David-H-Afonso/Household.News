@@ -3,22 +3,52 @@ using System.Text.RegularExpressions;
 
 namespace Household.News;
 
-internal sealed class NintenderosImages(HttpClient http)
+internal static class NintenderosImages
 {
     public const string SourceId = "nintenderos";
     private const string Host = "www.nintenderos.com";
+    public static bool IsCover(string? address) => FeedReader.SafeImage(address, null, [Host]) is string image
+        && new Uri(image).AbsolutePath.StartsWith("/wp-content/uploads/", StringComparison.Ordinal);
+}
+
+internal sealed class PublisherImages(HttpClient http)
+{
+    // Exact publisher hosts, keyed by trusted catalog ID. Article links cannot expand the allowlist.
+    private static readonly Dictionary<string, string> Publishers = new(StringComparer.Ordinal)
+    {
+        [NintenderosImages.SourceId] = "www.nintenderos.com",
+        ["dsogaming"] = "www.dsogaming.com",
+        ["anaitgames"] = "www.anaitgames.com",
+        ["insider-gaming"] = "insider-gaming.com",
+        ["nintendo-everything"] = "nintendoeverything.com",
+    };
     private const int HeadLimit = 128 * 1024;
     private static readonly Regex MetaTag = new(@"<meta\b[^>]+>", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
     private static readonly Regex MetaAttribute = new("""
         \s(?<name>property|content)\s*=\s*(?:"(?<value>[^"]*)"|'(?<value>[^']*)')
         """, RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
 
-    public static bool IsCover(string? address) => PublisherUrl(address, out var url)
-        && url.AbsolutePath.StartsWith("/wp-content/uploads/", StringComparison.Ordinal);
+    public static bool Supports(string source) => Publishers.ContainsKey(source);
 
-    public async Task<string?> Cover(string address, CancellationToken token)
+    public async Task<string?> Cover(string source, string address, CancellationToken token)
     {
-        if (!PublisherUrl(address, out var page) || page.AbsolutePath.StartsWith("/wp-", StringComparison.Ordinal)) return null;
+        if (!Publishers.TryGetValue(source, out var host) || FeedReader.SafeImage(address, null, [host]) is not string safe)
+            return null;
+        return await Cover(new Uri(safe), candidate =>
+            FeedReader.SafeImage(candidate, new Uri(safe), [host]) is string image &&
+            (source != NintenderosImages.SourceId || NintenderosImages.IsCover(image)) ? image : null, token);
+    }
+
+    public async Task<string?> PersonalCover(string address, Uri publisher, CancellationToken token)
+    {
+        if (PublicFeedHttp.Address(address) is not { } page || page.IdnHost != publisher.IdnHost) return null;
+        return await Cover(page, candidate =>
+            PublicFeedHttp.Address(System.Net.WebUtility.HtmlDecode(candidate)?.Trim(), page)?.AbsoluteUri, token);
+    }
+
+    private async Task<string?> Cover(Uri page, Func<string?, string?> accept, CancellationToken token)
+    {
+        if (page.AbsolutePath == "/" || page.AbsolutePath.StartsWith("/wp-", StringComparison.Ordinal)) return null;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
         try
@@ -37,7 +67,7 @@ internal sealed class NintenderosImages(HttpClient http)
                 length += read;
                 if (tail.IndexOf("</head>", StringComparison.OrdinalIgnoreCase) >= 0) break;
             }
-            return FromHead(new string(head, 0, length), page);
+            return FromHead(new string(head, 0, length), accept);
         }
         catch (Exception error) when (!token.IsCancellationRequested && error is HttpRequestException or IOException or OperationCanceledException)
         {
@@ -45,7 +75,7 @@ internal sealed class NintenderosImages(HttpClient http)
         }
     }
 
-    internal static string? FromHead(string markup, Uri page)
+    private static string? FromHead(string markup, Func<string?, string?> accept)
     {
         var end = markup.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
         if (end >= 0) markup = markup[..end];
@@ -60,20 +90,9 @@ internal sealed class NintenderosImages(HttpClient http)
             }
             if (!string.Equals(property, "og:image", StringComparison.OrdinalIgnoreCase) &&
                 !string.Equals(property, "og:image:secure_url", StringComparison.OrdinalIgnoreCase)) continue;
-            if (FeedReader.SafeImage(content, page, [Host]) is string image && IsCover(image)) return image;
+            if (accept(content) is string image) return image;
         }
         return null;
     }
 
-    private static bool PublisherUrl(string? address, out Uri url)
-    {
-        if (Uri.TryCreate(address, UriKind.Absolute, out var candidate) && candidate.Scheme == "https"
-            && candidate.IsDefaultPort && candidate.UserInfo.Length == 0 && candidate.Host == Host)
-        {
-            url = candidate;
-            return true;
-        }
-        url = null!;
-        return false;
-    }
 }

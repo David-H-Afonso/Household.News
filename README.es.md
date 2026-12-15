@@ -6,8 +6,8 @@ Lector autoalojado de RSS y anuncios de Steam con formato de periódico. Se abre
 
 | Contenedor | Función | Imagen de GHCR |
 | --- | --- | --- |
-| `household-news-api` | API ASP.NET Core 10, recolector y datos persistentes en SQLite | `ghcr.io/david-h-afonso/household-news-api:0.7.1` |
-| `household-news-web` | Recursos del lector editorial y proxy nginx | `ghcr.io/david-h-afonso/household-news-web:0.7.1` |
+| `household-news-api` | API ASP.NET Core 10, recolector y datos persistentes en SQLite | `ghcr.io/david-h-afonso/household-news-api:0.8.0` |
+| `household-news-web` | Recursos del lector editorial y proxy nginx | `ghcr.io/david-h-afonso/household-news-web:0.8.0` |
 
 El recolector y el volumen de Noticias son propios. **Household Front 2.5.0 o posterior** abre `/noticias` y usa el token de la sesión en peticiones al mismo dominio; la API de Noticias lo verifica con `/auth/me` de Household. La recolección sigue funcionando sin Household. Se usa una red propia para Noticias y `household-net` para comunicar ambas aplicaciones. No se comparte la base de Household ni su clave de firma, y no hay un segundo login.
 
@@ -20,6 +20,10 @@ Añade [`casaos/news.compose.yml`](casaos/news.compose.yml) al proyecto Compose 
 El [workflow de `main`](.github/workflows/images.yml) construye y comprueba las dos imágenes Linux/amd64 antes de publicarlas en GHCR. Crea una etiqueta de versión a partir de `Api/Household.News.csproj` y otra con el SHA del commit. GitHub puede crear los paquetes como privados: en ese caso, usa una sesión autorizada en el registro para descargarlos. El workflow no despliega ningún servidor.
 
 ## Configuración y comprobación
+
+Al actualizar, cada cuenta empieza sin RSS suscritos. Steam sigue funcionando como antes. En **Ajustes → RSS** puedes elegir medios del directorio o añadir un RSS HTTPS público. La importación JSON admite nuevas definiciones en `customFeeds` (`name`, `url`, `edition`, sin `id` para una fuente nueva). Cada edición se pliega y se selecciona en bloque por separado. Quitar un medio no borra el historial ni las valoraciones. Las portadas personales se obtienen mediante la API autenticada, con comprobación de red pública y límite de tamaño.
+
+**Ajustes → Copias** permite descargar y restaurar una copia privada de la cuenta (hasta 8 MiB para restaurar). Restaura los dos perfiles y combina los estados de los artículos con los existentes; las marcas de artículos que falten se aplican si se vuelven a recolectar. Solo deben usarse URL de RSS públicas, sin tokens. Para copiar la instalación completa, ejecuta `python3 casaos/backup_news.py /ruta/privada/de/copias` en el servidor. Hace una instantánea online de SQLite, comprueba su integridad y guarda el catálogo bajo su bloqueo con los SHA-256. No guardes las copias junto a la base activa. Para restaurar una instalación, detén Noticias; para revertir solo la imagen, conserva la base actual.
 
 - [`Api/sources.json`](Api/sources.json) es un catálogo de ejemplo. Para cambiarlo, monta otro archivo de solo lectura y define `News__CatalogPath`. Conserva los IDs de las fuentes. `dotnet Household.News.dll catalog-check` imprime el SHA-256 que está cargado si se ejecuta **dentro del contenedor de la API**.
 - Para cargar un RSS descargado, usa `dotnet Household.News.dll import-rss <id-de-fuente> <archivo.xml>` dentro del contenedor de la API, con la fuente activa y el archivo disponible. Inserta las entradas nuevas sin reemplazar artículos existentes ni registrar una consulta en línea como correcta.

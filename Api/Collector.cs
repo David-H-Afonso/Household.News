@@ -9,18 +9,26 @@ public sealed class Collector(Catalog catalog, NewsStore store, FeedReader reade
     private const int RssInterval = 900;
     internal const int ManualMinimumInterval = 300;
     private readonly Channel<string> _refresh = Channel.CreateBounded<string>(2);
-    private readonly HashSet<string> _pending = [];
+    private readonly Dictionary<string, HashSet<string>> _pending = [];
 
-    public IReadOnlyList<string> RequestRefresh(string edition)
+    public IReadOnlyList<string> RequestRefresh(Guid user, string edition)
     {
         if (!catalog.Collect) return [];
-        var sources = RssDue(edition, store.PollStates(), Now()).SelectMany(group => group).Select(source => source.Id).ToArray();
+        var owned = store.Sources(user).Where(source => source.Kind == "rss").Select(source => source.Id).ToHashSet();
+        var sources = RssDue(edition, store.PollStates(), Now(), owned).SelectMany(group => group).Select(source => source.Id).ToArray();
         if (sources.Length == 0) return sources;
         lock (_pending)
         {
-            if (!_pending.Add(edition)) return sources;
-            if (_refresh.Writer.TryWrite(edition)) return sources;
-            _pending.Remove(edition);
+            if (_pending.TryGetValue(edition, out var queue))
+            {
+                queue.UnionWith(sources);
+                return sources;
+            }
+            if (_refresh.Writer.TryWrite(edition))
+            {
+                _pending.Add(edition, sources.ToHashSet());
+                return sources;
+            }
             return [];
         }
     }
@@ -39,7 +47,7 @@ public sealed class Collector(Catalog catalog, NewsStore store, FeedReader reade
                 await Survey(null, stoppingToken);
                 nextPoll = Now() + 15;
             }
-            if (repairCovers)
+            if (repairCovers && store.PollStates().ContainsKey(NintenderosImages.SourceId))
             {
                 repairCovers = false;
                 using var imageBudget = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -49,8 +57,13 @@ public sealed class Collector(Catalog catalog, NewsStore store, FeedReader reade
             }
             if (_refresh.Reader.TryRead(out var edition))
             {
-                try { await Survey(edition, stoppingToken); }
-                finally { lock (_pending) _pending.Remove(edition); }
+                HashSet<string> selected;
+                lock (_pending)
+                {
+                    selected = _pending[edition];
+                    _pending.Remove(edition);
+                }
+                await Survey(edition, stoppingToken, selected);
                 continue;
             }
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -60,11 +73,11 @@ public sealed class Collector(Catalog catalog, NewsStore store, FeedReader reade
         }
     }
 
-    private async Task Survey(string? edition, CancellationToken token)
+    private async Task Survey(string? edition, CancellationToken token, HashSet<string>? selected = null)
     {
         var poll = store.PollStates();
         var now = Now();
-        var rss = RssDue(edition, poll, now);
+        var rss = RssDue(edition, poll, now, selected);
         if (edition is not null)
         {
             await Parallel.ForEachAsync(rss, new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = 4 },
@@ -83,11 +96,12 @@ public sealed class Collector(Catalog catalog, NewsStore store, FeedReader reade
         await Task.WhenAll(rss.Take(4).Select(group => group[0]).Concat(steam).Select(source => Poll(source, poll[source.Id], token)));
     }
 
-    private NewsSource[][] RssDue(string? edition, IDictionary<string, PollState> poll, long now) =>
-        catalog.Sources.Where(source => source.Kind == "rss").GroupBy(source => new Uri(source.Url!).Host)
+    private NewsSource[][] RssDue(string? edition, IDictionary<string, PollState> poll, long now, HashSet<string>? selected) =>
+        catalog.Sources.Concat(store.PersonalSources()).Where(source => source.Kind == "rss" && poll.ContainsKey(source.Id))
+            .GroupBy(source => new Uri(source.Url!).Host)
             .Where(group => !group.Any(source => poll[source.Id].RateLimited && poll[source.Id].NextAt > now))
             .Where(group => edition is null || group.All(source => (poll[source.Id].CheckedAt ?? 0) <= now - ManualMinimumInterval))
-            .Select(group => group.Where(source => Eligible(source, poll[source.Id], now, edition))
+            .Select(group => group.Where(source => (selected is null || selected.Contains(source.Id)) && Eligible(source, poll[source.Id], now, edition))
                 .OrderBy(source => poll[source.Id].NextAt).Take(1).ToArray())
             .Where(group => group.Length > 0).OrderBy(group => poll[group[0].Id].NextAt).ToArray();
 

@@ -9,6 +9,9 @@ printf '%s' "$xml" | "${compose[@]}" exec -T household-news-api sh -c 'cat > /tm
 
 base="${NEWS_SMOKE_URL:-http://127.0.0.1:6094}/api"
 auth=(-H 'Authorization: Bearer news-smoke-reader' -H 'X-Noticias-Client: 1')
+curl -fsS "${auth[@]}" "$base/articles" | python3 -c 'import json,sys; assert not json.load(sys.stdin)["items"]'
+curl -fsS "${auth[@]}" -X PUT -H 'Content-Type: application/json' \
+  -d '{"sourceIds":["eurogamer-es"]}' "$base/subscriptions" | python3 -c 'import json,sys; assert json.load(sys.stdin)["saved"]'
 id=$(curl -fsS "${auth[@]}" "$base/articles" | python3 -c 'import json,sys; print(json.load(sys.stdin)["items"][0]["id"])')
 article="$base/articles/$id"
 curl -fsS "${auth[@]}" -X PUT "$article/opened" \

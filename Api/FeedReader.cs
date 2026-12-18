@@ -31,7 +31,7 @@ public sealed class FeedReader(HttpClient http, NewsStore store, IHttpClientFact
         "www.anaitgames.com", "www.videogameschronicle.com", "images.digitalfoundry.net",
         "eu-images.contentstack.com", "automaton-media.com", "insider-gaming.com",
         "cdn.mos.cms.futurecdn.net", "assets.rpgsite.net", "images.rpgsite.net",
-        "images.nintendolife.com", "gaming-cdn.com",
+        "images.nintendolife.com", "gaming-cdn.com", "hardzone.es",
     };
     private static readonly HashSet<string> SteamImageHosts = new(StringComparer.OrdinalIgnoreCase)
     {

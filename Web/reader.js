@@ -35,6 +35,7 @@ const providers = {
   'nintendo-everything': ['nintendo', 'Nintendo', 'NE', 'https://nintendoeverything.com/wp-content/uploads/cropped-OLmaPV3Y_400x400-1.jpg'],
   'instant-gaming-news-es': ['eurogamer', 'Videojuegos', 'IG', 'https://news.instant-gaming.com/assets/images/icons/favicon-ign.ico'],
   'vandal': ['eurogamer', 'Videojuegos', 'V', 'https://vandal.elespanol.com/favicon.ico'],
+  'hardzone': ['tech', 'Tecnología', 'HZ', 'https://hardzone.es/imgs/sites/hardzone.es/favicon/favicon-96x96.png'],
   'steam': ['steam', 'Anuncio de Steam', 'ST', steamLogo],
 };
 

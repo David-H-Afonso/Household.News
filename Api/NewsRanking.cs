@@ -111,7 +111,7 @@ public sealed class NewsRanking(NewsStore store, Catalog catalog, ReaderProfiles
         if (article.Interest == "not-interested") score -= DismissedPenalty;
         if (!profile.Enabled) return score;
         if (article.Interest == "interested") score += InterestedBonus;
-        if (article.SourceId is "xataka-componentes" or "xataka-ia" or "muylinux") return score;
+        if (article.SourceId is "xataka-componentes" or "xataka-ia" or "muylinux" or "hardzone") return score;
         var matches = Preferences.Where(rule => rule.Pattern.IsMatch(article.Title))
             .Select(rule => profile.Topics.GetValueOrDefault(rule.Key));
         var weights = matches.ToArray();

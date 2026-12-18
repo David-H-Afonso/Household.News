@@ -32,7 +32,7 @@ public sealed record Catalog(IReadOnlyList<NewsSource> Sources, bool Collect, st
         "www.videogameschronicle.com", "www.dsogaming.com", "www.digitalfoundry.net", "www.gamedeveloper.com",
         "automaton-media.com", "insider-gaming.com", "www.pcgamer.com", "www.rpgsite.net",
         "www.eurogamer.net", "www.rockpapershotgun.com", "www.nintendolife.com", "nintendoeverything.com",
-        "news.instant-gaming.com", "vandal.elespanol.com"
+        "news.instant-gaming.com", "vandal.elespanol.com", "hardzone.es"
     };
 
     public static Catalog Load(IConfiguration config)

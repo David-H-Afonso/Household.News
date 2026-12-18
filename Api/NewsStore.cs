@@ -513,6 +513,45 @@ public sealed class NewsStore(string path)
         cmd.ExecuteNonQuery();
     }
 
+    internal IReadOnlyList<(string Id, string SourceId, string Url)> PublisherCoverCandidates(
+        IEnumerable<string> sourceIds, int perSource)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            SELECT id,source_id,url FROM (
+                SELECT a.id,a.source_id,a.url,
+                    ROW_NUMBER() OVER (PARTITION BY a.source_id ORDER BY COALESCE(a.published_at,-1) DESC, a.id DESC) AS position
+                FROM articles a
+                WHERE (a.image_url IS NULL OR a.image_url='') AND a.filtered=0
+                  AND a.source_id IN (SELECT value FROM json_each($sources))
+            )
+            WHERE position <= $perSource
+            ORDER BY position, source_id
+            """;
+        cmd.Parameters.AddWithValue("$sources", JsonSerializer.Serialize(sourceIds.Distinct().ToArray()));
+        cmd.Parameters.AddWithValue("$perSource", perSource);
+        using var rows = cmd.ExecuteReader();
+        var result = new List<(string, string, string)>();
+        while (rows.Read()) result.Add((rows.GetString(0), rows.GetString(1), rows.GetString(2)));
+        return result;
+    }
+
+    internal void SetPublisherCover(string article, string source, string image)
+    {
+        if (PublicFeedHttp.Address(image) is null) return;
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            UPDATE articles SET image_url=$image
+            WHERE id=$id AND source_id=$source AND (image_url IS NULL OR image_url='')
+            """;
+        cmd.Parameters.AddWithValue("$id", article);
+        cmd.Parameters.AddWithValue("$source", source);
+        cmd.Parameters.AddWithValue("$image", image);
+        cmd.ExecuteNonQuery();
+    }
+
     public void Finish(string source, IReadOnlyList<Article> items, PollState poll, string? error)
     {
         using var db = Open();

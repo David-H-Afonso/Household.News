@@ -222,6 +222,46 @@ try
     Assert(PhoneBoxSettings.Load(config) is null, "invalid settings fail closed");
     Console.WriteLine("PhoneBox: chronological gaming scope, user isolation, read/open and safe settings passed.");
 
+    var coverStore = new NewsStore(Path.Combine(root, "covers.db"));
+    var coverSource = new NewsSource("cover-fixture", "rss", "Cover Fixture", "https://insider-gaming.com/feed/", null);
+    var coverSources = new[] { coverSource };
+    coverStore.Initialize(coverSources);
+    var coverItems = new[]
+    {
+        new Article("c1", "cover-fixture", "Cover Fixture", "rss", "Newest missing", "https://insider-gaming.com/story-1/", now),
+        new Article("c2", "cover-fixture", "Cover Fixture", "rss", "Second missing", "https://insider-gaming.com/story-2/", now - 1),
+        new Article("c3", "cover-fixture", "Cover Fixture", "rss", "Third missing", "https://insider-gaming.com/story-3/", now - 2),
+        new Article("c4", "cover-fixture", "Cover Fixture", "rss", "Already covered", "https://insider-gaming.com/story-4/", now - 3,
+            "https://insider-gaming.com/wp-content/uploads/existing.jpg"),
+    };
+    coverStore.Finish("cover-fixture", coverItems, check, null);
+    Assert(coverStore.PublisherCoverCandidates(["cover-fixture"], 2).Select(item => item.Id).SequenceEqual(["c1", "c2"]),
+        "cover backfill picks the newest missing covers per source");
+    var coverFixture = new PublisherCoverFixture();
+    using var coverHttp = new HttpClient(coverFixture);
+    var coverReader = new FeedReader(coverHttp, coverStore);
+    var coverCatalog = new Catalog(coverSources, false, "");
+    await coverReader.FillPublisherArchive(coverCatalog, CancellationToken.None);
+    using (var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(root, "covers.db")}"))
+    {
+        db.Open();
+        using var inspect = db.CreateCommand();
+        inspect.CommandText = "SELECT image_url FROM articles WHERE id IN ('c1','c2','c3','c4') ORDER BY id";
+        var covers = new List<string?>();
+        using var coverRows = inspect.ExecuteReader();
+        while (coverRows.Read()) covers.Add(coverRows.IsDBNull(0) ? null : coverRows.GetString(0));
+        Assert(covers.SequenceEqual([
+            "https://insider-gaming.com/wp-content/uploads/c1.jpg",
+            "https://insider-gaming.com/wp-content/uploads/c2.jpg",
+            null,
+            "https://insider-gaming.com/wp-content/uploads/existing.jpg"]), "publisher archive repair fills only missing covers");
+    }
+    Assert(coverFixture.Requested.Count == 3 && coverFixture.Requested.All(url => !url.Contains("story-4/")),
+        "cover repair requests only articles without a cover");
+    await coverReader.FillPublisherArchive(coverCatalog, CancellationToken.None);
+    Assert(coverFixture.Requested.Count == 3, "failed cover lookups back off without repeating requests");
+    Console.WriteLine("News: publisher cover repair fills missing archive images passed.");
+
     var catalogPath = Path.Combine(root, "catalog.json");
     File.WriteAllText(catalogPath, """
         [{"id":"steam-blog","kind":"rss","name":"Noticias de Steam",
@@ -246,6 +286,23 @@ finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Dele
 static void Assert(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException(message);
+}
+
+sealed class PublisherCoverFixture : HttpMessageHandler
+{
+    public List<string> Requested { get; } = [];
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Requested.Add(request.RequestUri!.AbsoluteUri);
+        var id = "c" + request.RequestUri.AbsolutePath.Trim('/').Replace("story-", "");
+        if (id == "c3")
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+        var html = $"<!doctype html><html><head><meta property=\"og:image\" content=\"https://insider-gaming.com/wp-content/uploads/{id}.jpg\"></head><body></body></html>";
+        return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new StringContent(html, System.Text.Encoding.UTF8, "text/html"),
+        });
+    }
 }
 
 sealed class SteamBlogFixture : HttpMessageHandler

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
@@ -42,6 +43,7 @@ public sealed class FeedReader(HttpClient http, NewsStore store, IHttpClientFact
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static readonly Regex SteamImage = new(@"\[img\]([^\[]+)\[/img\]", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
     private readonly PublisherImages _publishers = new(http);
+    private readonly ConcurrentDictionary<string, long> _coverRetryAfter = new(StringComparer.Ordinal);
 
     public async Task<FeedResult> Read(NewsSource source, PollState previous, CancellationToken token)
     {
@@ -111,6 +113,39 @@ public sealed class FeedReader(HttpClient http, NewsStore store, IHttpClientFact
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
         return result;
+    }
+
+    internal async Task FillPublisherArchive(Catalog catalog, CancellationToken token)
+    {
+        var publishers = catalog.Sources
+            .Where(source => source.Kind == "rss" && source.Edition == EditionName.Main
+                && source.Id != NintenderosImages.SourceId && source.Url is not null
+                && Uri.TryCreate(source.Url, UriKind.Absolute, out _))
+            .GroupBy(source => source.Id)
+            .ToDictionary(group => group.Key, group => group.First());
+        if (publishers.Count == 0) return;
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var candidates = store.PublisherCoverCandidates(publishers.Keys, 50)
+            .Where(item => !_coverRetryAfter.TryGetValue(item.Id, out var retry) || retry <= now)
+            .ToArray();
+        await Parallel.ForEachAsync(candidates, new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = 2 },
+            async (item, stop) =>
+            {
+                var source = publishers[item.SourceId];
+                string? image = null;
+                try
+                {
+                    image = await _publishers.Cover(source.Id, new Uri(source.Url!), item.Url, stop);
+                }
+                catch (Exception error) when (!stop.IsCancellationRequested && error is HttpRequestException or IOException or OperationCanceledException or UriFormatException) { }
+                if (image is not null && PublicFeedHttp.Address(image) is { } verified)
+                {
+                    store.SetPublisherCover(item.Id, item.SourceId, verified.AbsoluteUri);
+                    _coverRetryAfter.TryRemove(item.Id, out _);
+                }
+                else if (!stop.IsCancellationRequested)
+                    _coverRetryAfter[item.Id] = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3600;
+            });
     }
 
     private async Task<IReadOnlyList<Article>> AddNintendoCovers(IReadOnlyList<Article> items, CancellationToken cancellationToken)

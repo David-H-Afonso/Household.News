@@ -38,6 +38,7 @@ public sealed class Collector(Catalog catalog, NewsStore store, FeedReader reade
         if (!catalog.Collect) return;
 
         var nextPoll = 0L;
+        var nextCoverRepair = 0L;
         var repairCovers = catalog.Sources.Any(source => source.Id == NintenderosImages.SourceId);
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -53,6 +54,14 @@ public sealed class Collector(Catalog catalog, NewsStore store, FeedReader reade
                 using var imageBudget = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 imageBudget.CancelAfter(TimeSpan.FromSeconds(18));
                 try { await reader.FillNintendoArchive(imageBudget.Token); }
+                catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested) { }
+            }
+            if (Now() >= nextCoverRepair)
+            {
+                nextCoverRepair = Now() + 300;
+                using var publisherBudget = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                publisherBudget.CancelAfter(TimeSpan.FromSeconds(20));
+                try { await reader.FillPublisherArchive(catalog, publisherBudget.Token); }
                 catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested) { }
             }
             if (_refresh.Reader.TryRead(out var edition))

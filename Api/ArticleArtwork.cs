@@ -1,12 +1,12 @@
 namespace Household.News;
 
-public sealed class PersonalArtwork(NewsStore store, IHttpClientFactory clients) : IDisposable
+public sealed class ArticleArtwork(NewsStore store, IHttpClientFactory clients) : IDisposable
 {
     private readonly SemaphoreSlim capacity = new(6);
 
     public async Task<IResult> Get(Guid user, string id, CancellationToken token)
     {
-        var uri = PublicFeedHttp.Address(store.PersonalCover(user, id));
+        var uri = PublicFeedHttp.Address(store.ArticleArtwork(user, id));
         if (uri is null) return Results.NotFound();
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
         budget.CancelAfter(TimeSpan.FromSeconds(8));

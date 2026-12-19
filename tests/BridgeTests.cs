@@ -61,6 +61,11 @@ try
     Assert(readerProfiles.Subscribe(user, ["game"]) && store.PollStates().ContainsKey("game"), "subscribe a verified RSS");
     Assert(store.List(other, EditionName.Main, false, null).Items.Count == 0, "RSS subscriptions do not affect another account");
     Assert(readerProfiles.Subscribe(other, ["game"]) && !readerProfiles.Subscribe(other, ["made-up-feed"]), "separate and verified subscriptions");
+    var publicImage = "https://images.rpgsite.net/article.jpg";
+    var publicArticle = articles[1] with { ImageUrl = publicImage };
+    store.Finish("game", [publicArticle], check, null);
+    Assert(store.ArticleArtwork(user, publicArticle.Id) == publicImage &&
+        store.ArticleArtwork(other, publicArticle.Id) == publicImage, "public RSS artwork is available to authenticated readers");
     Assert(!readerProfiles.AddFeed(user, new PersonalFeed("Invalid", "https://localhost/feed", EditionName.Main)),
         "personal feed rejects local destinations");
     var personal = new PersonalFeed("Newspaper", "https://example.com/news/feed", EditionName.Spain);
@@ -68,6 +73,13 @@ try
     var feedId = readerProfiles.Sources(user).CustomFeeds!.Single().Id!;
     Assert(store.Sources(user).Any(s => s.Id == feedId) && store.Sources(other).All(s => s.Id != feedId)
         && !readerProfiles.Subscribe(other, [feedId]), "personal source is not exposed or selectable from another profile");
+    var personalImage = "https://example.com/news/article.jpg";
+    var privateArticle = new Article(new string('c', 64), feedId, "Newspaper", "rss", "Private image",
+        "https://example.com/news/article", now, personalImage);
+    store.Finish(feedId, [privateArticle], check, null);
+    Assert(store.ArticleArtwork(user, privateArticle.Id) == personalImage &&
+        store.ArticleArtwork(other, privateArticle.Id) is null,
+        "personal artwork remains limited to its subscribing account");
     Assert(readerProfiles.AddFeed(other, personal with { Name = "Another label" }) &&
         readerProfiles.Sources(other).CustomFeeds!.Single().Id == feedId &&
         store.PollStates().Keys.Count(id => id == feedId) == 1, "same canonical personal source is collected once");
@@ -235,6 +247,13 @@ try
             "https://insider-gaming.com/wp-content/uploads/existing.jpg"),
     };
     coverStore.Finish("cover-fixture", coverItems, check, null);
+    using (var blockedArtwork = new ArticleArtwork(coverStore,
+        new FixedHttpClientFactory(new FixedResponseHandler(new HttpResponseMessage(System.Net.HttpStatusCode.Forbidden)))))
+    {
+        var deniedImage = await blockedArtwork.Get(user, "c4", CancellationToken.None);
+        Assert(deniedImage is Microsoft.AspNetCore.Http.IStatusCodeHttpResult { StatusCode: 404 },
+            "publisher image denial fails closed as a missing image, not a browser-facing 403");
+    }
     Assert(coverStore.PublisherCoverCandidates(["cover-fixture"], 2).Select(item => item.Id).SequenceEqual(["c1", "c2"]),
         "cover backfill picks the newest missing covers per source");
     var coverFixture = new PublisherCoverFixture();
@@ -303,6 +322,17 @@ sealed class PublisherCoverFixture : HttpMessageHandler
             Content = new StringContent(html, System.Text.Encoding.UTF8, "text/html"),
         });
     }
+}
+
+sealed class FixedHttpClientFactory(HttpMessageHandler handler) : IHttpClientFactory
+{
+    public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+}
+
+sealed class FixedResponseHandler(HttpResponseMessage response) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        Task.FromResult(response);
 }
 
 sealed class SteamBlogFixture : HttpMessageHandler

@@ -2,43 +2,142 @@
 
 ## Project Detection
 
-ASP.NET Core 10 and SQLite collector/API, no-build browser module served by nginx, and a same-origin route in Household Front. GitHub Actions builds and verifies both News containers. There is no News password store, registration, upload endpoint or token issuer.
+- **API:** ASP.NET Core 10, SQLite, hosted RSS/Steam collector.
+- **Reader:** vanilla JavaScript/CSS served by nginx; no React framework.
+- **Authentication:** Household bearer token verified through `GET /auth/me`; News does not issue tokens or store passwords.
+- **External requests:** curated RSS, Steam, public article artwork and optional public personal feeds.
+- **Build/test:** `dotnet`, Node syntax/regression scripts, custom `BridgeTests.cs`; Docker Compose and GitHub Actions publish Linux/amd64 images.
+- **Deployment:** CasaOS production deployment is separate from CI publication.
 
 ## Executive Summary
 
-Household validates its own bearer token (`GET /auth/me`). News uses only the verified account ID to scope SQLite reads and writes. No signing key or refresh token belongs in News. Browser calls use the existing Household session client, and the collector does not need an active session. Release and production routing still need verification after the approved publication.
+The artwork change keeps remote image requests server-side, behind the existing authenticated article endpoint. Outbound requests use `PublicFeedHttp`: HTTPS-only URLs, public-IP validation, safe redirect handling, bounded response size, image-signature checks, a request timeout, and bounded concurrency. Personal-feed artwork remains limited to the account that subscribed to the feed. Third-party `403` responses are treated as unavailable artwork; the reader falls back to a source mark rather than trying to evade the publisher's denial.
 
-## Changes Made / Findings
+This is a focused review of the artwork path, not a fresh full-project audit. Code is not yet published or deployed; production behavior remains unchanged until an approved release/deployment.
 
-| Area | Status | Evidence or action |
-| --- | --- | --- |
-| Separate Basic login and global read status | Fixed | `Web/nginx.conf` removes the password challenge; `Api/HouseholdSession.cs` and `Api/NewsStore.cs` enforce the verified account boundary. |
-| Refresh, expiry, revoked and restricted accounts | Verified in isolation | Browser reused Household login and refresh. Real Household API rejected a revoked token and a temporary-password account could not read News. |
-| Optional note and votes | Verified in isolation | Parameterized SQLite, fixed routes/values, 1,000-character limit, JSON body cap. Two accounts saw independent article state; note markup stayed literal in the browser. |
-| Legacy marks | Verified in isolation | One-time migration for an explicitly identified account. Existing global rows are kept for old versions. |
-| Media and external links | Verified in code and browser | HTTPS artwork URLs from known hosts, original links are HTTP(S) without userinfo, browser-only image loads and no referrer. No publisher HTML is rendered. Third-party image hosts can still observe image requests. |
-| Authentication backend outage | Closed by design | Validation timeout, redirect-disabled client and non-success rejection; collector health and caching are independent. Production smoke still pending. |
-| Optional PhoneBox integration | Scoped | Off unless a private settings file is mounted. Snapshot publication accepts only private LAN HTTPS and pins the destination certificate. It sends headline data and read flags, not notes or credentials. A user tap uses an existing authenticated SSH connection and a validated numeric ID; no unauthenticated write endpoint is added. |
+## Changes Made
+
+- `Api/ArticleArtwork.cs`: generalizes the existing authenticated artwork fetch to public and personal RSS articles, retaining SSRF and size/type protections.
+- `Api/NewsStore.cs`: returns only active, unfiltered artwork; personal-feed artwork is still checked against the requesting account's subscription.
+- `Api/Program.cs`: serves artwork through the already authenticated reader API group.
+- `Web/reader.js`: fetches remote RSS artwork through the API using the Household session and lazy loading; source mark fallback is used if no image can be obtained.
+- `Web/styles.css`: styles the source mark fallback.
+- `tests/BridgeTests.cs`: tests public artwork access, personal-feed isolation, and fail-closed behavior for an upstream `403`.
+- `Api/Household.News.csproj`, `casaos/news.compose.yml`, and bilingual READMEs: prepared version `0.10.2`.
+
+## Findings
+
+### Critical
+
+- None identified in the changed artwork path.
+
+### High
+
+- None identified in the changed artwork path.
+
+### Medium
+
+- **Third-party image denial remains outside Household's control — needs manual confirmation.** Insider Gaming returned `403` for its image even with the article page as referrer; DSOGaming's feed/article returned `403` from CasaOS and the stored article had no image URL. The application cannot legitimately guarantee a photo for a source that denies access or omits one. It now degrades to a source mark rather than displaying a broken external image request.
+
+### Low
+
+- **Remote artwork availability varies by client network — mitigated in code, not yet deployed.** RPG Site and Nintendo Everything image URLs returned `200` from CasaOS but failed in the user's screenshot. Serving them through the authenticated API should remove the browser-to-publisher request dependency after deployment.
 
 ## Environment Variable Classification
 
-`News__HouseholdSessionUrl` is trusted backend configuration. `News__LegacyReaderUserId` is private deployment configuration. `News__CatalogPath` and `News__DatabasePath` are private filesystem settings. `News__PublicUrl` is a public URL. Never put a Household JWT, refresh token or signing secret into News configuration. The live catalog, database, Compose exports and credentials stay outside Git.
+Names only; values were not inspected.
 
-`News__PhoneBoxConfigPath` names an optional server-side file. Its webhook token is a secret, its `ownerId` selects the account, and the certificate hash pins the local receiver. Protect the file, never commit it, and remove the path or file to disable the publisher. The tap-to-open command uses SSH with the existing server account and the Docker group; anyone with that account's Docker access already has broad server privileges. The numeric slot is validated and ambiguous collisions fail closed.
+- `News__HouseholdSessionUrl`: trusted backend URL.
+- `News__LegacyReaderUserId`, `News__PersonalizationUserId`: private account identifiers.
+- `News__CatalogPath`, `News__DatabasePath`: private filesystem configuration.
+- `News__PublicUrl`: public URL configuration.
+- `News__PhoneBoxConfigPath`: path to a private server-side secret/configuration file.
+- `News__Collect`: non-secret feature switch.
+- `NEWS_API_IMAGE`, `NEWS_WEB_IMAGE`, `NEWS_COLLECT`, `NEWS_HOUSEHOLD_SESSION_URL`, `NEWS_PUBLIC_URL`, `NEWS_LEGACY_READER_USER_ID`, `NEWS_PERSONALIZATION_USER_ID`: deployment configuration; image selectors/URLs/IDs are not credentials.
+- `OPENAI_API_KEY`: classified as a backend secret name; the Compose example sets it empty and no value was inspected.
+
+## Test Matrix
+
+| Area | Status | Evidence |
+| --- | --- | --- |
+| API build | existing / rerun required after final edits | `dotnet build Api/Household.News.csproj -c Release` |
+| Bridge and artwork authorization tests | added / rerun required after final edits | `dotnet run --project tests/BridgeTests.csproj -c Release` |
+| Reader JavaScript syntax | existing / rerun required after final edits | `node --check Web/reader.js` |
+| HTTP 403 upstream failure | added | Test requires API result `404`, not a propagated third-party `403`. |
+| User isolation for personal feed artwork | added | Test checks owner receives the image URL and another user receives none. |
+| End-to-end browser after deployment | not run | Production still uses the previous image; requires deployed smoke test. |
+| Dependency, secret, SAST scans | not run in this focused fix | No new packages or workflows added. |
 
 ## Auth And Authorization Matrix
 
-- Anonymous and invalid bearer: 401 on articles, RSS and source data. Static reader code and health contain no account data.
-- Normal or admin user: only own notes, reading, interest and saves. No privileged News endpoint.
-- Password change required: 403 with `password_change_required` for Household to handle.
-- The catalog digest is queried over loopback from the collector container. The browser proxy does not serve `/internal`.
+- Anonymous/invalid bearer: reader endpoints remain behind `HouseholdSession`; expected `401`.
+- Valid user: public RSS artwork can be fetched through an authenticated endpoint.
+- Personal feed artwork: selected personal feed is checked against that user's saved profile; another user receives no URL.
+- Admin vs normal user: no privileged News route added.
+- Invalid/expired/revoked token: delegated to Household `/auth/me`; not re-exercised in this focused change.
 
-## Password Reset, Rate Limiting, CORS and Headers
+## Password Reset Review
 
-Password changes, session renewal and login limits are enforced by Household. News mutations require a bearer token and `X-Noticias-Client: 1`; preferences have bounded JSON bodies, while the open and refresh operations have no body. Manual RSS checks share the collector, use a bounded queue, and honor its per-provider minimum interval and error backoff. Nintenderos cover enrichment uses bounded HTML reads, no redirect following, and only URLs and artwork on the publisher's HTTPS host. News sends no CORS allowances and no account responses are saved by the installable app for offline use.
+Not applicable to News. Login, password changes, and reset are owned by Household; News stores no passwords or reset tokens.
 
-## Tests, CI and Manual Checks
+## Rate Limiting Review
 
-`dotnet build Api/Household.News.csproj -c Release`, `node --check Web/reader.js` and `actionlint` pass. The container smoke test uses a synthetic verifier to check proxy flow and rejection codes. A separate local run used the real Household API, two disposable accounts, the actual News API and browser, and a migrated database. The nginx path, bearer forwarding and missing internal route were also checked in disposable containers on the Beelink. No active scanner or scheduled workflow was added.
+- Artwork fetches: maximum six concurrent requests, eight-second budget, response cap, bounded redirect handling.
+- Feed polling: bounded collector queue/concurrency and provider backoff are existing behavior.
+- No new public anonymous expensive endpoint is introduced; artwork remains authenticated.
+- General application-wide rate limiting was not re-audited here.
 
-After deploying images, verify the canonical HTTPS route, browser installation, the former hostname redirect, and account-scoped reading on the intended device. Confirm provider status separately from article counts imported from snapshots. Online backup, integrity verification and encryption belong to the host's backup workflow, outside the web API.
+## CORS, Cookies, CSRF, Headers
+
+- CORS/cookie authentication: not changed; existing same-origin bearer/session integration remains.
+- CSRF: mutations still require the existing reader-client marker and bearer validation; artwork is read-only.
+- External artwork: fetched by the server, not directly by the reader; external HTML is not rendered.
+- `PublicFeedHttp` enforces HTTPS, public IPs, safe redirects, and no outbound proxy.
+- Global security headers were not re-audited in this focused change.
+
+## Scripts
+
+- `security:secrets`: skipped; no secret-scanning script was added.
+- `security:deps`: skipped; no dependencies changed.
+- `security:sast`: skipped; no SAST tool is configured for this focused fix.
+- `security:react`: not applicable; reader is vanilla JavaScript.
+- `security:zap`: not run; production active scanning is outside scope.
+- `security:all`: not configured.
+
+## GitHub Actions And Free Alerts
+
+- Existing validation and image-publication workflows are present.
+- A push to `main` builds/smoke-tests and publishes both API and web images and creates the versioned release; it does not deploy CasaOS.
+- No workflow was run or changed as part of this local fix. GitHub UI notifications, Dependabot, and secret-scanning settings were not checked.
+
+## ZAP And Dynamic Scanning
+
+Not run. The production app requires Household authentication; no disposable local browser session was provisioned for a DAST scan. No active scan was authorized.
+
+## React Doctor
+
+Not applicable; no React project is present.
+
+## Manual Checks Still Required
+
+- After approved deployment, verify an RPG Site and Nintendo Everything article image through the Household origin on the affected device.
+- Verify Insider Gaming/DSOGaming show the fallback source mark when the publisher still returns `403` or omits an image.
+- Confirm authenticated access to the artwork endpoint and that personal-feed images remain invisible to other accounts.
+- Back up the News SQLite database before production rollout; preserve the current image references/digests for rollback.
+- Confirm the fixed FitGirl `extra_hosts` mapping still points to a valid, certificate-verified address before any separate DNS change.
+
+## Commands To Run
+
+```bash
+dotnet build Api/Household.News.csproj -c Release
+dotnet run --project tests/BridgeTests.csproj -c Release
+node --check Web/reader.js
+bash tests/reader-regressions.sh
+```
+
+## Continuation Notes For AI Agents
+
+- The working tree contains the `0.10.2` artwork fix; no commit, push, image publication, or CasaOS deployment has occurred.
+- Upstream `403` is treated as an unavailable image, not bypassed. Use a source mark fallback unless the publisher provides an authorized image endpoint.
+- Before deployment, take a consistent SQLite backup using `casaos/backup_news.py` to a private staging/Downloads path and record the current image digests for rollback.
+- The browser-facing UI now requests `GET /api/articles/{id}/artwork`; keep it within the authenticated route group and preserve `PublicFeedHttp` validation.

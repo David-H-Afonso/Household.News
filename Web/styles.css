@@ -155,6 +155,12 @@ svg { display: block; inline-size: 1.25rem; block-size: 1.25rem; fill: none; str
 .artwork > svg { inline-size: 35%; block-size: 35%; max-inline-size: 4rem; stroke-width: 1; }
 .artwork img, .provider-logo img { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; object-fit: cover; opacity: 0; }
 .artwork img.loaded, .provider-logo img.loaded { opacity: 1; }
+.artwork-source-mark {
+  color: var(--source-ink);
+  font: 800 clamp(1.5rem, 3vw, 2.4rem)/1 ui-sans-serif, system-ui, sans-serif;
+  letter-spacing: -.06em;
+  opacity: .7;
+}
 
 .story-body { min-inline-size: 0; }
 .kicker, .story-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .38rem .54rem; }

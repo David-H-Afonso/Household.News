@@ -269,16 +269,17 @@ public sealed class NewsStore(string path)
         return ReadArticles(cmd).FirstOrDefault();
     }
 
-    internal string? PersonalCover(Guid user, string article)
+    internal string? ArticleArtwork(Guid user, string article)
     {
         using var db = Open();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
             SELECT a.image_url FROM articles a JOIN sources s ON s.id=a.source_id
-            WHERE a.id=$id AND s.personal_url IS NOT NULL AND EXISTS (
-                SELECT 1 FROM reader_profiles p,json_each(p.document,'$.customFeeds') f
-                WHERE p.user_id=$user AND p.kind='sources' AND json_extract(f.value,'$.id')=s.id
-            )
+            WHERE a.id=$id AND a.image_url IS NOT NULL AND s.active=1 AND a.filtered=0
+              AND (s.personal_url IS NULL OR EXISTS (
+                    SELECT 1 FROM reader_profiles p,json_each(p.document,'$.customFeeds') f
+                    WHERE p.user_id=$user AND p.kind='sources' AND json_extract(f.value,'$.id')=s.id
+              ))
             """;
         cmd.Parameters.AddWithValue("$id", article);
         cmd.Parameters.AddWithValue("$user", user.ToString("D"));

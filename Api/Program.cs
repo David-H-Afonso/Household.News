@@ -52,7 +52,7 @@ builder.Services.AddSingleton(Catalog.Load(builder.Configuration));
 builder.Services.AddSingleton(new NewsStore(builder.Configuration["News:DatabasePath"] ?? "data/news.db"));
 builder.Services.AddSingleton<ReaderProfiles>();
 builder.Services.AddSingleton<ReaderBackups>();
-builder.Services.AddSingleton<PersonalArtwork>();
+builder.Services.AddSingleton<ArticleArtwork>();
 builder.Services.AddSingleton<NewsRanking>();
 builder.Services.AddHttpClient(PublicFeedHttp.Client, http =>
 {
@@ -123,7 +123,7 @@ var reader = app.MapGroup("").AddEndpointFilter((context, next) =>
 reader.MapGet("/api/sources", (HttpContext http, NewsStore news) => news.Sources(HouseholdSession.UserId(http)));
 reader.MapGet("/api/directory/{id}/preview", (string id, HttpContext http, NewsStore news) =>
     id.Length <= 60 ? Results.Ok(new { article = news.CachedPreview(HouseholdSession.UserId(http), id) }) : Results.BadRequest());
-reader.MapGet("/api/articles/{id}/artwork", (string id, HttpContext http, PersonalArtwork artwork) =>
+reader.MapGet("/api/articles/{id}/artwork", (string id, HttpContext http, ArticleArtwork artwork) =>
     IsArticleId(id) ? artwork.Get(HouseholdSession.UserId(http), id, http.RequestAborted)
         : Task.FromResult<IResult>(Results.BadRequest()));
 reader.MapGet("/api/profiles/{kind}", (string kind, HttpContext http, ReaderProfiles profiles) =>

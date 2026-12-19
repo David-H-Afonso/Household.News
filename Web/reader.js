@@ -55,6 +55,7 @@ const symbols = {
 const dateFormat = new Intl.DateTimeFormat('es', { dateStyle: 'medium' });
 const timeFormat = new Intl.DateTimeFormat('es', { hour: '2-digit', minute: '2-digit' });
 const mastheadDate = new Intl.DateTimeFormat('es', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+const deferredArtwork = new WeakMap();
 
 function node(tag, className = '', text = '') {
   const element = document.createElement(tag);
@@ -129,13 +130,13 @@ function wait(milliseconds, signal) {
   });
 }
 
-function artwork(item, eager, featured, personalCover) {
+function artwork(item, eager, featured, loadArtwork) {
   const steam = item.kind === 'steam' && /^steam-\d+$/.test(item.sourceId) ? item.sourceId.slice(6) : null;
   const hero = address(item.heroUrl, true);
   const cover = address(item.coverUrl, true);
   const wide = featured && matchMedia('(min-width: 66rem)').matches;
   const candidates = [...new Set([
-    item.sourceId.startsWith('rss-personal-') ? null : address(item.imageUrl, true), wide ? hero : cover, wide ? cover : hero,
+    wide ? hero : cover, wide ? cover : hero,
     steam && `https://shared.steamstatic.com/store_item_assets/steam/apps/${steam}/header.jpg`,
   ].filter(Boolean))];
   const illustration = item.sourceId === 'fitgirl-repacks' ? fitgirlArtwork
@@ -151,20 +152,28 @@ function artwork(item, eager, featured, personalCover) {
       picture(illustration, art, eager, () => { art.dataset.noImage = 'true'; });
     } else {
       art.dataset.noImage = 'true';
+      art.querySelector(':scope > svg')?.remove();
+      const mark = providers[item.sourceId]?.[2] || 'RSS';
+      const fallback = node('span', 'artwork-source-mark', mark);
+      fallback.setAttribute('aria-hidden', 'true');
+      art.append(fallback);
     }
   };
-  if (item.sourceId.startsWith('rss-personal-') && item.imageUrl && personalCover) {
-    const loadPersonal = async () => {
+  if (item.imageUrl && loadArtwork) {
+    const loadRemoteArtwork = async () => {
       try {
-        const blob = await personalCover(item.id);
+        const blob = await loadArtwork(item.id);
         if (!(blob instanceof Blob)) throw Error();
         const url = URL.createObjectURL(blob);
-        picture(url, art, eager, loadNext, () => URL.revokeObjectURL(url));
-      } catch { loadNext(); }
+        picture(url, art, eager, () => { URL.revokeObjectURL(url); loadNext(); }, () => URL.revokeObjectURL(url));
+      } catch {
+        loadNext();
+      }
     };
-    if (eager || !('IntersectionObserver' in window)) void loadPersonal();
+    if (eager || !('IntersectionObserver' in window)) void loadRemoteArtwork();
     else {
       art.dataset.lazyCover = item.id;
+      deferredArtwork.set(art, loadRemoteArtwork);
     }
   } else loadNext();
   return art;
@@ -199,16 +208,14 @@ export async function mountReader(host, { request, install, standalone = false }
 
   const select = id => root.getElementById(id);
   const lifetime = new AbortController();
-  const personalCover = id => request(`/api/articles/${encodeURIComponent(id)}/artwork`, { signal: lifetime.signal });
+  const loadArtwork = id => request(`/api/articles/${encodeURIComponent(id)}/artwork`, { signal: lifetime.signal });
   const coverObserver = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
     for (const { target, isIntersecting } of entries) {
       if (!isIntersecting) continue;
       coverObserver.unobserve(target);
-      void personalCover(target.dataset.lazyCover).then(blob => {
-        if (!(blob instanceof Blob) || !target.isConnected) throw Error();
-        const url = URL.createObjectURL(blob);
-        picture(url, target, true, () => { target.dataset.noImage = 'true'; }, () => URL.revokeObjectURL(url));
-      }).catch(() => { target.dataset.noImage = 'true'; });
+      const load = deferredArtwork.get(target);
+      deferredArtwork.delete(target);
+      if (load) void load();
     }
   }, { rootMargin: '350px' }) : null;
   const articles = select('articles');
@@ -329,7 +336,7 @@ export async function mountReader(host, { request, install, standalone = false }
         subscriptionPreview.replaceChildren(node('span', '', 'Aún no hay un titular recolectado de este medio.'));
         return;
       }
-      const art = artwork(article, true, false, personalCover);
+      const art = artwork(article, true, false, loadArtwork);
       const summary = node('div');
       summary.append(node('strong', '', article.title), node('p', '', article.imageUrl
         ? '' : 'Sin portada.'));
@@ -736,7 +743,7 @@ export async function mountReader(host, { request, install, standalone = false }
     const [theme, section, initials, icon] = providers[item.kind === 'steam' ? 'steam' : item.sourceId] ?? fallback;
     const row = node('li', 'entry');
     row.dataset.theme = theme;
-    const art = artwork(item, eager, featured, personalCover);
+    const art = artwork(item, eager, featured, loadArtwork);
     if (art.dataset.lazyCover) coverObserver?.observe(art);
     const text = node('div', 'story-body');
     const aside = node('div', 'kicker');

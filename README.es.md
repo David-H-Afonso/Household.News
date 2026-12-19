@@ -6,8 +6,8 @@ Lector autoalojado de RSS y anuncios de Steam con formato de periódico. Se abre
 
 | Contenedor | Función | Imagen de GHCR |
 | --- | --- | --- |
-| `household-news-api` | API ASP.NET Core 10, recolector y datos persistentes en SQLite | `ghcr.io/david-h-afonso/household-news-api:0.8.0` |
-| `household-news-web` | Recursos del lector editorial y proxy nginx | `ghcr.io/david-h-afonso/household-news-web:0.8.0` |
+| `household-news-api` | API ASP.NET Core 10, recolector y datos persistentes en SQLite | `ghcr.io/david-h-afonso/household-news-api:0.10.2` |
+| `household-news-web` | Recursos del lector editorial y proxy nginx | `ghcr.io/david-h-afonso/household-news-web:0.10.2` |
 
 El recolector y el volumen de Noticias son propios. **Household Front 2.5.0 o posterior** abre `/noticias` y usa el token de la sesión en peticiones al mismo dominio; la API de Noticias lo verifica con `/auth/me` de Household. La recolección sigue funcionando sin Household. Se usa una red propia para Noticias y `household-net` para comunicar ambas aplicaciones. No se comparte la base de Household ni su clave de firma, y no hay un segundo login.
 
@@ -21,7 +21,7 @@ El [workflow de `main`](.github/workflows/images.yml) construye y comprueba las 
 
 ## Configuración y comprobación
 
-Al actualizar, cada cuenta empieza sin RSS suscritos. Steam sigue funcionando como antes. En **Ajustes → RSS** puedes elegir medios del directorio o añadir un RSS HTTPS público. La importación JSON admite nuevas definiciones en `customFeeds` (`name`, `url`, `edition`, sin `id` para una fuente nueva). Cada edición se pliega y se selecciona en bloque por separado. Quitar un medio no borra el historial ni las valoraciones. Las portadas personales se obtienen mediante la API autenticada, con comprobación de red pública y límite de tamaño.
+Al actualizar, cada cuenta empieza sin RSS suscritos. Steam sigue funcionando como antes. En **Ajustes → RSS** puedes elegir medios del directorio o añadir un RSS HTTPS público. La importación JSON admite nuevas definiciones en `customFeeds` (`name`, `url`, `edition`, sin `id` para una fuente nueva). Cada edición se pliega y se selecciona en bloque por separado. Quitar un medio no borra el historial ni las valoraciones. Las imágenes de RSS se obtienen mediante la API autenticada, con comprobación de red pública, redirecciones y tamaño; el navegador no contacta directamente con los servidores de imágenes. Si un medio deniega la petición al servidor, se muestra la marca de la fuente en vez de una fotografía. Las portadas de RSS personales siguen limitadas a la cuenta suscrita.
 
 **Ajustes → Copias** permite descargar y restaurar una copia privada de la cuenta (hasta 8 MiB para restaurar). Restaura los dos perfiles y combina los estados de los artículos con los existentes; las marcas de artículos que falten se aplican si se vuelven a recolectar. Solo deben usarse URL de RSS públicas, sin tokens. Para copiar la instalación completa, ejecuta `python3 casaos/backup_news.py /ruta/privada/de/copias` en el servidor. Hace una instantánea online de SQLite, comprueba su integridad y guarda el catálogo bajo su bloqueo con los SHA-256. No guardes las copias junto a la base activa. Para restaurar una instalación, detén Noticias; para revertir solo la imagen, conserva la base actual.
 

@@ -13,7 +13,7 @@
 
 The artwork change keeps remote image requests server-side, behind the existing authenticated article endpoint. Outbound requests use `PublicFeedHttp`: HTTPS-only URLs, public-IP validation, safe redirect handling, bounded response size, image-signature checks, a request timeout, and bounded concurrency. Personal-feed artwork remains limited to the account that subscribed to the feed. Third-party `403` responses are treated as unavailable artwork; the reader falls back to a source mark rather than trying to evade the publisher's denial.
 
-This is a focused review of the artwork path, not a fresh full-project audit. Code is not yet published or deployed; production behavior remains unchanged until an approved release/deployment.
+This is a focused review of the artwork path, not a fresh full-project audit. Version `0.10.2` was published by CI and deployed to CasaOS on 2026-12-20 after approval. Both News containers report healthy; the reader returned HTTP 200. Authenticated article-artwork behavior and final image rendering in the user's browser/device still need a user-session check.
 
 ## Changes Made
 
@@ -60,13 +60,15 @@ Names only; values were not inspected.
 
 | Area | Status | Evidence |
 | --- | --- | --- |
-| API build | existing / rerun required after final edits | `dotnet build Api/Household.News.csproj -c Release` |
-| Bridge and artwork authorization tests | added / rerun required after final edits | `dotnet run --project tests/BridgeTests.csproj -c Release` |
-| Reader JavaScript syntax | existing / rerun required after final edits | `node --check Web/reader.js` |
-| HTTP 403 upstream failure | added | Test requires API result `404`, not a propagated third-party `403`. |
-| User isolation for personal feed artwork | added | Test checks owner receives the image URL and another user receives none. |
-| End-to-end browser after deployment | not run | Production still uses the previous image; requires deployed smoke test. |
-| Dependency, secret, SAST scans | not run in this focused fix | No new packages or workflows added. |
+| API build | passed locally and in CI | `dotnet build Api/Household.News.csproj -c Release` |
+| Bridge and artwork authorization tests | passed locally and in CI | `dotnet run --project tests/BridgeTests.csproj -c Release` |
+| Reader JavaScript syntax | passed locally | `node --check Web/reader.js` |
+| HTTP 403 upstream failure | added; passed in BridgeTests | Test requires API result `404`, not a propagated third-party `403`. |
+| User isolation for personal feed artwork | added; passed in BridgeTests | Test checks owner receives the image URL and another user receives none. |
+| CI image smoke test | passed | [Run 50555991866](https://github.com/David-H-Afonso/Household.News/actions/runs/50555991866) built, smoke-tested, and published both `0.10.2` images. |
+| CasaOS deployment | verified healthy | API and web both run `0.10.2`; reader root returned HTTP 200; FitGirl `extra_hosts` mapping was preserved. |
+| End-to-end browser image rendering | not run | Still requires a check in the user's authenticated browser/device. |
+| Dependency, secret, SAST scans | not run in this focused fix | CI dependency audit passed; no new packages or workflows added. |
 
 ## Auth And Authorization Matrix
 
@@ -120,10 +122,10 @@ Not applicable; no React project is present.
 
 ## Manual Checks Still Required
 
-- After approved deployment, verify an RPG Site and Nintendo Everything article image through the Household origin on the affected device.
+- Verify an RPG Site and Nintendo Everything article image through the Household origin on the affected device.
 - Verify Insider Gaming/DSOGaming show the fallback source mark when the publisher still returns `403` or omits an image.
 - Confirm authenticated access to the artwork endpoint and that personal-feed images remain invisible to other accounts.
-- Back up the News SQLite database before production rollout; preserve the current image references/digests for rollback.
+- The pre-deployment SQLite backup and image rollback tags are retained under `/home/elite/Downloads/Household-News-artwork-rollback-20261220/`; remove only after the browser check and a later routine backup are confirmed, with David's approval.
 - Confirm the fixed FitGirl `extra_hosts` mapping still points to a valid, certificate-verified address before any separate DNS change.
 
 ## Commands To Run
@@ -137,7 +139,7 @@ bash tests/reader-regressions.sh
 
 ## Continuation Notes For AI Agents
 
-- The working tree contains the `0.10.2` artwork fix; no commit, push, image publication, or CasaOS deployment has occurred.
+- Commit `c7d870a` is on `main`; CI published release `0.10.2`, and CasaOS now runs both `0.10.2` images.
 - Upstream `403` is treated as an unavailable image, not bypassed. Use a source mark fallback unless the publisher provides an authorized image endpoint.
-- Before deployment, take a consistent SQLite backup using `casaos/backup_news.py` to a private staging/Downloads path and record the current image digests for rollback.
+- The pre-deployment consistent SQLite backup and current image IDs/digests are recorded in the retained rollback directory; see the CasaOS operational note for its path and removal condition.
 - The browser-facing UI now requests `GET /api/articles/{id}/artwork`; keep it within the authenticated route group and preserve `PublicFeedHttp` validation.
